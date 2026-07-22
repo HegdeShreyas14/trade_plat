@@ -10,21 +10,19 @@
 2. [High-Level Architecture](#2-high-level-architecture)
 3. [End-to-End Data Flow](#3-end-to-end-data-flow)
 4. [Sandbox Engine](#4-sandbox-engine)
-5. [eBPF Kernel Latency Prober](#5-ebpf-kernel-latency-prober)
-6. [Bot Fleet](#6-bot-fleet)
-7. [Telemetry & Validation](#7-telemetry--validation)
-8. [Real-Time Leaderboard](#8-real-time-leaderboard)
-9. [Chaos Engineering](#9-chaos-engineering)
-10. [Inter-Service Communication](#10-inter-service-communication)
-11. [Data Stores](#11-data-stores)
-12. [Infrastructure as Code](#12-infrastructure-as-code)
-13. [CI/CD Pipeline](#13-cicd-pipeline)
-14. [Composite Scoring Algorithm](#14-composite-scoring-algorithm)
-15. [Technology Decisions](#15-technology-decisions)
-16. [Architecture Decision Records](#16-architecture-decision-records)
-17. [Performance Characteristics](#17-performance-characteristics)
-18. [Contestant Upload Flow](#18-contestant-upload-flow)
-19. [Week 4 — Final Delivery Summary](#19-week-4--final-delivery-summary)
+5. [Bot Fleet](#5-bot-fleet)
+6. [Telemetry & Validation](#6-telemetry--validation)
+7. [Real-Time Leaderboard](#7-real-time-leaderboard)
+8. [Inter-Service Communication](#8-inter-service-communication)
+9. [Data Stores](#9-data-stores)
+10. [Infrastructure as Code](#10-infrastructure-as-code)
+11. [Composite Scoring Algorithm](#11-composite-scoring-algorithm)
+12. [Technology Decisions](#12-technology-decisions)
+13. [Architecture Decision Records](#13-architecture-decision-records)
+14. [Performance Characteristics](#14-performance-characteristics)
+15. [Contestant Upload Flow](#15-contestant-upload-flow)
+16. [Assumptions & Constraints](#16-assumptions--constraints)
+17. [Week 4 — Final Delivery Summary](#17-week-4--final-delivery-summary)
 
 ---
 
@@ -608,109 +606,7 @@ A contestant bot that tries to allocate >512MB RAM or consume >500m CPU is kille
 
 ---
 
-## 5. eBPF Kernel Latency Prober
-
-### Purpose
-
-Measure end-to-end latency at kernel level, capturing jitter that userspace timestamps might miss.
-
-### Kernel Tracepoint Hooks
-
-```c
-// tracing/ebpf_prober.c (pseudocode)
-
-#include <uapi/linux/ptrace.h>
-
-BPF_HASH(order_timestamps, u64, u64);  // order_id → t0_kernel
-BPF_PERF_OUTPUT(latency_events);
-
-struct order_event {
-    u64 order_id;
-    u64 t_arrival;          // kernel time_ns at TCP recv
-    u64 t_match_complete;   // kernel time_ns at send
-    u32 engine_latency_ns;
-};
-
-// Trace point: tcp_cleanup_rbuf (ingress)
-TRACEPOINT_PROBE(tcp, tcp_cleanup_rbuf) {
-    // Fired when TCP socket receives data
-    struct sock *sk = (struct sock *)args->skaddr;
-    u16 sport = args->sport;
-    u16 dport = args->dport;
-    
-    // Only trace port 8080 (matching engine)
-    if (dport != 8080) return 0;
-    
-    // Record kernel timestamp
-    u64 ts = bpf_ktime_get_ns();
-    u64 order_id = 0;  // would extract from socket buffer
-    
-    order_timestamps.update(&order_id, &ts);
-    return 0;
-}
-
-// Trace point: tcp_transmit_skb (egress)
-TRACEPOINT_PROBE(tcp, tcp_transmit_skb) {
-    // Fired when TCP socket sends data (trade event)
-    u64 ts = bpf_ktime_get_ns();
-    u64 order_id = 0;  // extract from payload
-    
-    u64 *t_arrival = order_timestamps.lookup(&order_id);
-    if (!t_arrival) return 0;
-    
-    struct order_event ev = {
-        .order_id = order_id,
-        .t_arrival = *t_arrival,
-        .t_match_complete = ts,
-        .engine_latency_ns = ts - *t_arrival,
-    };
-    
-    latency_events.perf_submit(args, &ev, sizeof(ev));
-    order_timestamps.delete(&order_id);
-    
-    return 0;
-}
-```
-
-### Userspace Consumer
-
-```python
-# telemetry/ebpf_latency_consumer.py
-
-from bcc import BPF
-
-bpf_code = open("tracing/ebpf_prober.c").read()
-bpf = BPF(text=bpf_code)
-
-def handle_latency(cpu, data, size):
-    event = bpf["latency_events"].event(data)
-    print(f"Order {event.order_id}: kernel latency {event.engine_latency_ns} ns")
-    
-    # Update percentiles for this contestant
-    contestant_state[event.order_id].record_kernel_latency(event.engine_latency_ns)
-
-bpf["latency_events"].open_perf_buffer(handle_latency)
-
-while True:
-    try:
-        bpf.perf_buffer_poll()
-    except KeyboardInterrupt:
-        break
-```
-
-### Kernel vs. Userspace Latency
-
-| Level | Measurement | Accuracy | Jitter Source |
-|-------|-------------|----------|---------------|
-| Kernel (eBPF) | Entry: tcp_cleanup_rbuf, Exit: tcp_transmit_skb | ±1-5µs | CPU scheduling, interrupt handling |
-| Userspace (t2-t1) | Entry: TCPServer::handleClientData, Exit: MatchingEngine::matching | ±5-50µs | Context switches, cache misses |
-| Wall-clock (t2-t0) | Includes network + kernel + engine | ±10-100µs | Accumulated all sources |
-
-**eBPF allows isolation of kernel vs. userspace contributions to latency.**
-
----
-
-## 6. Bot Fleet
+## 5. Bot Fleet
 
 ### Load Testing Framework
 
@@ -846,7 +742,7 @@ async def send_order(writer, order_id, price, qty, side):
 
 ---
 
-## 7. Telemetry & Validation
+## 6. Telemetry & Validation
 
 ### Correctness Validation
 
@@ -972,7 +868,7 @@ def metrics(self) -> Dict[str, float]:
 
 ---
 
-## 8. Real-Time Leaderboard
+## 7. Real-Time Leaderboard
 
 ### SSE Architecture
 
@@ -1100,119 +996,7 @@ The leaderboard displays three views:
 
 ---
 
-## 9. Chaos Engineering
-
-### Deliberate Failure Injection
-
-To test system resilience, the platform can inject failures:
-
-#### 1. Order Corruption
-
-Randomly flip bits in order payloads:
-
-```python
-def inject_order_corruption(order_bytes: bytes, error_rate: float = 0.001) -> bytes:
-    """Randomly corrupt 0.1% of incoming orders"""
-    if random.random() < error_rate:
-        result = bytearray(order_bytes)
-        bit_pos = random.randint(0, len(result) * 8 - 1)
-        byte_idx = bit_pos // 8
-        bit_idx = bit_pos % 8
-        result[byte_idx] ^= (1 << bit_idx)
-        return bytes(result)
-    return order_bytes
-```
-
-#### 2. Kafka Consumer Lag
-
-Introduce artificial processing delay:
-
-```python
-async def simulate_kafka_lag(delay_ms: int = 100):
-    """Simulate slow consumer (Kafka lag)"""
-    await asyncio.sleep(delay_ms / 1000)
-```
-
-#### 3. Clock Skew
-
-Simulate desynchronized clocks between bot and engine:
-
-```python
-def apply_clock_skew(t0_ns: int, skew_ns: int = 1000000) -> int:
-    """Add clock skew: t0 appears to be from the past/future"""
-    return t0_ns + random.randint(-skew_ns, skew_ns)
-```
-
-#### 4. Network Packet Loss
-
-Randomly drop WebSocket frames:
-
-```python
-def should_drop_packet(loss_rate: float = 0.001) -> bool:
-    """Simulate packet loss"""
-    return random.random() < loss_rate
-```
-
-#### 5. Engine Overload
-
-Introduce matching latency spikes:
-
-```python
-def simulate_engine_backlog(current_queue_depth: int, threshold: int = 100000):
-    """If MPSC queue > threshold, add simulated processing delay"""
-    if current_queue_depth > threshold:
-        excess = current_queue_depth - threshold
-        delay_us = (excess // 1000)  # 1µs per 1000 queued orders
-        time.sleep(delay_us / 1e6)
-```
-
-### Chaos Test Scenarios
-
-```python
-class ChaosTestSuite:
-    
-    @scenario
-    def test_corrupted_order_recovery(self):
-        """Submit order with flipped bits → engine should reject"""
-        # Bot submits 1000 orders with 1% corruption rate
-        # Engine should reject corrupted ones, accept valid ones
-        # Final leaderboard should show non-zero score
-        assert leaderboard[contestant].score > 0
-    
-    @scenario
-    def test_clock_skew_tolerance(self):
-        """Inject ±100ms clock skew on bot side"""
-        # Network latency (t1-t0) may appear negative
-        # Engine latency (t2-t1) should still be positive
-        # Scoring uses only t2-t1, so score should be valid
-        assert leaderboard[contestant].score > 0
-    
-    @scenario
-    def test_packet_loss(self):
-        """Simulate 5% packet loss"""
-        # Bot retransmits orders on timeout
-        # Fewer matches occur but scoring continues
-        assert leaderboard[contestant].p99_latency > baseline_p99
-    
-    @scenario
-    def test_engine_under_load(self):
-        """Fleet size: 100 → 500 concurrent bots"""
-        # Matching latency increases as queue fills
-        # P99 latency should increase proportionally
-        assert leaderboard[contestant].p99_latency <= (100 * baseline_p99)
-    
-    @scenario
-    def test_kafka_consumer_lag(self):
-        """Kafka consumer processing 500ms behind engine"""
-        # Leaderboard updates delayed but not missing
-        # Final scores are correct (eventually)
-        await asyncio.sleep(2)  # wait for catch-up
-        assert leaderboard_final[contestant] == leaderboard_correct[contestant]
-```
-
----
-
-## 10. Inter-Service Communication
+## 8. Inter-Service Communication
 
 ### Protocol Matrix
 
@@ -1329,7 +1113,7 @@ Response:
 
 ---
 
-## 11. Data Stores
+## 9. Data Stores
 
 ### Redis
 
@@ -1394,7 +1178,7 @@ autopurge.purgeInterval=1  # Delete old snapshots daily
 
 ---
 
-## 12. Infrastructure as Code
+## 10. Infrastructure as Code
 
 ### Docker Compose (Local)
 
@@ -1595,109 +1379,7 @@ resource "kubernetes_deployment" "matching_engine" {
 
 ---
 
-## 13. CI/CD Pipeline
-
-### GitHub Actions Workflow
-
-```yaml
-# .github/workflows/test-and-deploy.yml
-
-name: Test & Deploy
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    
-    services:
-      zookeeper:
-        image: confluentinc/cp-zookeeper:7.4.0
-        env:
-          ZOOKEEPER_CLIENT_PORT: 2181
-      
-      kafka:
-        image: confluentinc/cp-kafka:7.4.0
-        env:
-          KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-          KAFKA_BROKER_ID: 1
-      
-      redis:
-        image: redis:7-alpine
-
-  build:
-    runs-on: ubuntu-latest
-    
-    steps:
-    - uses: actions/checkout@v3
-    
-    # C++ matching engine
-    - name: Build matching engine
-      run: |
-        cd matching-engine
-        g++ -std=c++17 -O3 -DNDEBUG -DENABLE_KAFKA -pthread \
-            main.cpp MatchingEngine.cpp Order.cpp networking/TCPServer.cpp \
-            -lrdkafka++ -lrdkafka -o engine
-    
-    # Python telemetry
-    - name: Lint Python
-      run: |
-        pip install flake8
-        flake8 telemetry/ infra/
-    
-    # Frontend
-    - name: Build frontend
-      run: |
-        cd leaderboard
-        npm install
-        npm run build
-    
-    # Docker images
-    - name: Build images
-      run: |
-        docker build -f matching-engine/Dockerfile -t trading/engine:latest .
-        docker build -f telemetry/Dockerfile -t trading/telemetry:latest .
-        docker build -f leaderboard/Dockerfile -t trading/leaderboard:latest .
-    
-    # Push to registry
-    - name: Push images
-      if: github.ref == 'refs/heads/main'
-      run: |
-        echo ${{ secrets.DOCKER_PASSWORD }} | docker login -u ${{ secrets.DOCKER_USERNAME }} --password-stdin
-        docker push trading/engine:latest
-        docker push trading/telemetry:latest
-        docker push trading/leaderboard:latest
-  
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    
-    steps:
-    - uses: actions/checkout@v3
-    
-    - name: Configure Kubernetes
-      run: |
-        mkdir -p ~/.kube
-        echo "${{ secrets.KUBECONFIG }}" > ~/.kube/config
-        chmod 600 ~/.kube/config
-    
-    - name: Deploy with Terraform
-      run: |
-        cd terraform
-        terraform init
-        terraform plan -out=tfplan
-        terraform apply tfplan
-```
-
----
-
-## 14. Composite Scoring Algorithm
+## 11. Composite Scoring Algorithm
 
 ### Formula
 
@@ -1770,7 +1452,7 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 
 ---
 
-## 15. Technology Decisions
+## 12. Technology Decisions
 
 ### Why C++ for the Matching Engine?
 
@@ -1816,7 +1498,7 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 
 ---
 
-## 16. Architecture Decision Records
+## 13. Architecture Decision Records
 
 ### ADR-001: WebSocket for Bot-Engine Communication
 
@@ -1879,7 +1561,7 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 
 ---
 
-## 17. Performance Characteristics
+## 14. Performance Characteristics
 
 ### Matching Engine
 
@@ -1930,7 +1612,7 @@ Total from bot order submission to trade execution:
 
 ---
 
-## 18. Contestant Upload Flow
+## 15. Contestant Upload Flow
 
 ### User Submission Journey
 
@@ -2056,7 +1738,35 @@ def validate_submission(extracted_dir: str) -> bool:
 
 ---
 
-## 19. Week 4 — Final Delivery Summary
+## 16. Assumptions & Constraints
+
+Migrated from the former DESIGN_TECHNICAL.md, with figures reconciled against the
+recorded benchmark in `results/`.
+
+### Assumptions
+
+1. **Synchronous Clocks**: t0, t1, t2 recorded on different machines must be NTP-synchronized
+2. **Kafka Availability**: Trade loss acceptable only if Kafka is permanently down
+3. **Single Evaluation Window**: Contestants evaluated for 60 seconds, scores reset
+4. **Honest Submissions**: No intentional protocol violations (validated by engine)
+5. **Stateless Matching**: Submit and match only, with no order cancellation or modification.
+   The `OrderMessage` wire frame carries no cancel message type, so this is enforced by the
+   protocol rather than by convention -- see Known Limitation 8.
+
+### Constraints
+
+1. **Throughput Ceiling**: ~10k TPS per engine, single-core bound. The recorded baseline
+   reached 7,760 trades/s from 10,658 orders/s offered with zero drops, but the load
+   generator hit its own pacing limit before the engine showed backpressure, so this ceiling
+   is inferred rather than measured.
+2. **Concurrent Bots**: ~170 connections per engine. This is the default fleet size, not a
+   measured connection limit -- the engine has not been tested to a connection ceiling.
+3. **Latency Floor**: measured P50 of 3.56 us and P99 of 16.62 us on the recorded baseline.
+4. **Order Book Size**: 100k price levels max (DRAM bounded)
+5. **Retention**: Kafka 7-day retention (disk space constraint)
+
+---
+## 17. Week 4 — Final Delivery Summary
 
 ### Completed Components
 

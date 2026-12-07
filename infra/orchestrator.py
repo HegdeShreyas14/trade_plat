@@ -245,9 +245,9 @@ class BenchmarkOrchestrator:
 
     def wait_for_agent_completion(self, timeout):
         print("[wait] monitoring contestant sandbox run constraints...")
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         logs = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             pod = self.core.read_namespaced_pod_status("active-contestant-sandbox", self.namespace)
             phase = pod.status.phase
             if phase in ("Succeeded", "Failed"):
@@ -270,18 +270,28 @@ class BenchmarkOrchestrator:
             
         raise TimeoutError("Evaluation target exceeded assigned contest duration bounds.")
 
-    def delete_old_sandbox_pod(self, wait):
+    def delete_old_sandbox_pod(self, wait, timeout=60):
         try:
             self.core.delete_namespaced_pod("active-contestant-sandbox", self.namespace, grace_period_seconds=0)
         except self.ApiException as exc:
             if exc.status != 404: raise
-        if wait:
-            while True:
-                try:
-                    self.core.read_namespaced_pod("active-contestant-sandbox", self.namespace)
-                    time.sleep(1)
-                except self.ApiException as e:
-                    if e.status == 404: break
+        if not wait:
+            return
+        # A pod stuck terminating (e.g. on a finalizer) must not hang the run forever,
+        # and an API error other than "gone" is a real failure, not a reason to retry.
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.core.read_namespaced_pod("active-contestant-sandbox", self.namespace)
+            except self.ApiException as exc:
+                if exc.status == 404:
+                    return
+                raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"pod/active-contestant-sandbox still present {timeout}s after deletion"
+                )
+            time.sleep(1)
 
     def cleanup(self):
         print("[cleanup] reaping benchmark resources")

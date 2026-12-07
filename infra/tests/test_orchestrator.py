@@ -70,3 +70,68 @@ def test_cli_namespace_and_repo_root_reach_the_orchestrator(monkeypatch):
     orchestrator.main()
 
     assert seen == {"namespace": "custom-ns", "repo_root": "/srv/platform"}
+
+
+class StuckPodCore(FakeCore):
+    """The pod accepts the delete but never goes away, or reads fail outright.
+
+    Counts reads and bails out after a large number, so a regression shows up as
+    a test failure rather than a hung test run.
+    """
+
+    def __init__(self, read_error=None):
+        super().__init__()
+        self.read_error = read_error
+        self.reads = 0
+
+    def delete_namespaced_pod(self, name, namespace, **kwargs):
+        return None
+
+    def read_namespaced_pod(self, name, namespace):
+        self.reads += 1
+        if self.reads > 10_000:
+            raise RuntimeError("delete_old_sandbox_pod is polling without end")
+        if self.read_error is not None:
+            raise self.read_error
+        return object()
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    """Replace real waiting with a fake clock that sleep() advances."""
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(orchestrator.time, "sleep", sleep)
+    monkeypatch.setattr(orchestrator.time, "monotonic", lambda: now[0])
+
+
+def test_waiting_for_a_stuck_pod_gives_up_at_the_deadline(orch, no_sleep):
+    orch.core = StuckPodCore()
+    with pytest.raises(TimeoutError):
+        orch.delete_old_sandbox_pod(wait=True, timeout=5)
+    # Polled about once per second of the timeout, not in a tight loop.
+    assert orch.core.reads <= 7
+
+
+def test_api_errors_while_waiting_are_raised_not_retried(orch, no_sleep):
+    orch.core = StuckPodCore(read_error=ApiException(status=403))
+    with pytest.raises(ApiException) as excinfo:
+        orch.delete_old_sandbox_pod(wait=True, timeout=60)
+    assert excinfo.value.status == 403
+    assert orch.core.reads == 1
+
+
+def test_waiting_returns_once_the_pod_is_gone(orch, no_sleep):
+    class GoneAfterTwoReads(StuckPodCore):
+        def read_namespaced_pod(self, name, namespace):
+            self.reads += 1
+            if self.reads >= 3:
+                raise ApiException(status=404)
+            return object()
+
+    orch.core = GoneAfterTwoReads()
+    orch.delete_old_sandbox_pod(wait=True, timeout=60)
+    assert orch.core.reads == 3

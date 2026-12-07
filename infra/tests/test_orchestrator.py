@@ -53,3 +53,20 @@ def test_contestant_pod_is_told_how_long_to_trade(orch):
     env = pod_env(pod)
     assert env["EVALUATION_DURATION_SECONDS"] == "45"
     assert env["CONTESTANT_ID"] == "alice"
+
+
+def test_cli_namespace_and_repo_root_reach_the_orchestrator(monkeypatch):
+    # main() used to build BenchmarkOrchestrator() with defaults, so both flags
+    # were parsed and then silently ignored.
+    seen = {}
+
+    def fake_run(self, args):
+        seen["namespace"] = self.namespace
+        seen["repo_root"] = self.repo_root
+
+    monkeypatch.setattr(orchestrator.BenchmarkOrchestrator, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["orchestrator.py", "--sub-id", "alice",
+                                      "--namespace", "custom-ns", "--repo-root", "/srv/platform"])
+    orchestrator.main()
+
+    assert seen == {"namespace": "custom-ns", "repo_root": "/srv/platform"}

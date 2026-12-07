@@ -355,8 +355,9 @@ def parse_args():
 
 
 def main():
-    orchestrator = BenchmarkOrchestrator()
-    orchestrator.run(parse_args())
+    args = parse_args()
+    orchestrator = BenchmarkOrchestrator(namespace=args.namespace, repo_root=args.repo_root)
+    orchestrator.run(args)
 
 
 if __name__ == "__main__":

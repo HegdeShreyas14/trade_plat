@@ -20,6 +20,11 @@
 #define MAX_EVENTS 1024
 #define BUFFER_SIZE 8192
 
+// A real upgrade request is a few hundred bytes. Anything that has not finished its
+// headers by this point is not a WebSocket client, and buffering it further would let
+// one connection grow the gateway's memory without bound.
+constexpr size_t MAX_HANDSHAKE_BYTES = 8192;
+
 namespace {
 constexpr const char* WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -307,6 +312,12 @@ void TCPServer::handleClientData(int client_fd) {
                 const char* header_end = "\r\n\r\n";
                 auto end_it = std::search(client_buf.begin(), client_buf.end(), header_end, header_end + 4);
                 if (end_it == client_buf.end()) {
+                    if (client_buf.size() > MAX_HANDSHAKE_BYTES) {
+                        epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, client_fd, nullptr);
+                        close(client_fd);
+                        client_buffers_.erase(client_fd);
+                        break;
+                    }
                     continue;
                 }
 

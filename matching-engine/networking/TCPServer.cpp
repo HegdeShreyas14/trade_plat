@@ -284,10 +284,17 @@ void TCPServer::handleClientData(int client_fd) {
                     OrderMessage msg;
                     std::memcpy(&msg, rb.payload.data() + rb.payload_read_ptr, MSG_SIZE);
 
-                    bool isBuy = (msg.side == 'B' || msg.side == 'b' || msg.side == 1);
-                    engine_.enqueueOrder(Order(msg.order_id, msg.qty, isBuy, msg.price, msg.timestamp_ns, t1_ns));
-
                     rb.payload_read_ptr += MSG_SIZE;
+
+                    // The protocol has no reject message yet, so an invalid order is
+                    // dropped and counted rather than answered.
+                    if (!isValidOrder(msg)) {
+                        engine_.recordRejectedOrder();
+                        continue;
+                    }
+
+                    bool isBuy = parseSide(msg.side) == OrderSide::Buy;
+                    engine_.enqueueOrder(Order(msg.order_id, msg.qty, isBuy, msg.price, msg.timestamp_ns, t1_ns));
                 }
 
                 if (rb.payload_read_ptr > 16384) {

@@ -27,6 +27,7 @@ private:
     std::atomic<uint64_t> orders_processed{0};
     std::atomic<uint64_t> trades_executed{0};
     std::atomic<uint64_t> orders_dropped{0};
+    std::atomic<uint64_t> orders_rejected{0};
     std::atomic<uint64_t> trade_events_dropped{0};
     
     // Core telemetry memory boundaries
@@ -48,6 +49,7 @@ public:
 
     // Hot-Path Execution Ingress
     void enqueueOrder(const Order& order);
+    void recordRejectedOrder() { orders_rejected.fetch_add(1, std::memory_order_relaxed); }
     void addOrder(const Order& order);
     void matching();
     void cancelOrder(int orderId);

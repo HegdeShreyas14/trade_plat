@@ -99,6 +99,7 @@ void MatchingEngine::metricsLoop() {
     uint64_t last_orders_processed = 0;
     uint64_t last_trades_executed = 0;
     uint64_t last_orders_dropped = 0;
+    uint64_t last_orders_rejected = 0;
     uint64_t last_trade_events_dropped = 0;
     uint64_t last_trade_events_delivered = 0;
 
@@ -112,18 +113,21 @@ void MatchingEngine::metricsLoop() {
         uint64_t current_orders = orders_processed.load(std::memory_order_relaxed);
         uint64_t current_trades = trades_executed.load(std::memory_order_relaxed);
         uint64_t current_dropped = orders_dropped.load(std::memory_order_relaxed);
+        uint64_t current_rejected = orders_rejected.load(std::memory_order_relaxed);
         uint64_t current_trade_event_drops = trade_events_dropped.load(std::memory_order_relaxed);
         uint64_t current_trade_event_delivered = kafkaOffloader.delivered();
         
         uint64_t ops = current_orders - last_orders_processed;
         uint64_t tps = current_trades - last_trades_executed;
         uint64_t drops = current_dropped - last_orders_dropped;
+        uint64_t rejects = current_rejected - last_orders_rejected;
         uint64_t event_drops = current_trade_event_drops - last_trade_events_dropped;
         uint64_t event_delivered = current_trade_event_delivered - last_trade_events_delivered;
         
         last_orders_processed = current_orders;
         last_trades_executed = current_trades;
         last_orders_dropped = current_dropped;
+        last_orders_rejected = current_rejected;
         last_trade_events_dropped = current_trade_event_drops;
         last_trade_events_delivered = current_trade_event_delivered;
 
@@ -154,6 +158,7 @@ void MatchingEngine::metricsLoop() {
         std::cout << "Orders / sec  : " << ops << "\n";
         std::cout << "Trades / sec  : " << tps << "\n";
         std::cout << "Queue Drops   : " << drops << "\n";
+        std::cout << "Rejected      : " << rejects << "\n";
         std::cout << "Kafka Events  : " << event_delivered << "/sec, drops=" << event_drops
                   << ", depth=" << kafkaOffloader.queueDepth() << "\n";
         

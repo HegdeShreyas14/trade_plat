@@ -11,6 +11,8 @@
 
 The HFT Market Simulator is a platform for trading competitions. A contestant uploads a trading bot; the platform builds it into a container, runs it in a Kubernetes sandbox against a C++ matching engine, and scores the trades the engine reports on a live leaderboard.
 
+The platform is being reworked so that contestants submit the exchange instead of a bot; see [Where this is heading](#where-this-is-heading).
+
 The baseline engine measures a median P50 of 3.56 µs and P99 of 16.62 µs of engine-internal matching latency at about 7,760 trades/s; see `results/` for the full benchmark. Every percentile in that run is a multiple of 1.19 µs, the tick of the system clock on the machine that ran it, so treat figures under about 10 µs as approximate.
 
 ---
@@ -50,6 +52,20 @@ Limits to be aware of:
 * **Low-latency matching core:** a C++ engine behind a non-blocking `epoll` WebSocket gateway, with lock-free queues between the gateway, the matching thread and the Kafka publisher.
 * **Correctness checks:** the scoring engine checks every trade's sequence, price priority and timestamps, and marks a contestant failed on any violation.
 * **Live leaderboard:** score, trades per second, P50/P90/P99 latency and correctness per contestant, streamed over SSE, with light and dark themes.
+
+## Where this is heading
+
+Contestants will write the **exchange**, not a trading bot. A submission will be a C++ matching engine that listens on TCP port 9000 and speaks a fixed binary protocol. The platform's own bots trade against it, and it is judged on latency, throughput and correctness. This matches how exchange-building contests are usually run, and it takes the contestant's code out of the measurement path: the platform times every order itself instead of trusting numbers an engine reports.
+
+The plan, roughly in order:
+
+1. **A fixed protocol.** Done: [`contract/PROTOCOL.md`](contract/PROTOCOL.md) defines it, with a C++ header and a Python version tested against the same bytes. Orders and cancels go in; acks, fills, cancel confirmations and rejects come out, with prices in integer ticks.
+2. **The current engine becomes the reference exchange.** It moves onto the new protocol, after fixing two known problems: order ids from different clients can collide, and an order that sweeps many price levels takes quadratic time.
+3. **The bot fleet becomes the load generator.** It reads the exchange's replies and times each order from send to acknowledgement on its own clock.
+4. **A submission pipeline.** Uploads get a size limit and an id derived from their contents. They are built in Docker with no network access, run one at a time from a queue, and report their status as they go.
+5. **A correctness replay.** A fixed sequence of orders is sent over one connection to both the submission and the reference exchange, and their replies are compared byte for byte.
+
+Until those land, everything above this section describes the current bot-submission flow.
 
 ---
 

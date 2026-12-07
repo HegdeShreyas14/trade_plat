@@ -1,5 +1,4 @@
 #pragma once
-#include "trade.h"
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -16,7 +15,6 @@ class MatchingEngine
 {
 private:
     OrderBook book;
-    std::vector<Trade> tradeHistory;
     std::atomic<bool> isRunning{false};
     std::thread workerThread;
     std::thread metricsThread;
@@ -53,8 +51,4 @@ public:
     void addOrder(const Order& order);
     void matching();
     void cancelOrder(int orderId);
-    
-    // Debug & Validation Stubs
-    void printTradeHistory();
-    void printOrderBook();
 };

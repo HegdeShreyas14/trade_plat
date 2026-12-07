@@ -28,8 +28,6 @@ private:
     std::atomic<bool> running_{false};
     std::thread worker_;
 
-    std::atomic<uint64_t> published_{0};
-    std::atomic<uint64_t> dropped_{0};
     std::atomic<uint64_t> delivered_{0};
 
 #ifdef ENABLE_KAFKA
@@ -80,21 +78,9 @@ public:
 #endif
     }
 
+    // Callers count failures themselves; see MatchingEngine::trade_events_dropped.
     bool publish(const TradeEvent& event) {
-        if (!queue_.tryPush(event)) {
-            dropped_.fetch_add(1, std::memory_order_relaxed);
-            return false;
-        }
-        published_.fetch_add(1, std::memory_order_relaxed);
-        return true;
-    }
-
-    uint64_t published() const {
-        return published_.load(std::memory_order_relaxed);
-    }
-
-    uint64_t dropped() const {
-        return dropped_.load(std::memory_order_relaxed);
+        return queue_.tryPush(event);
     }
 
     uint64_t delivered() const {

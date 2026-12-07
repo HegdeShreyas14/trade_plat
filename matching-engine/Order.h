@@ -1,11 +1,9 @@
 #pragma once
-#include <chrono>
 
 struct Order{
     int OrderId, quantity;
     bool IsBuy;
     double price;
-    long long timestamp;
 
     long long t0; // Bot Gen
     long long t1; // Gateway Ingest

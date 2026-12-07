@@ -49,7 +49,6 @@ class ContestantState:
     def __init__(self, window_seconds):
         self.last_match_id = None
         self.last_t2_ns = 0
-        self.order_fills = {}
         self.window_seconds = window_seconds
         self.samples = deque()
         self.correctness = "PASSED"
@@ -123,8 +122,6 @@ class ContestantState:
         self.last_match_id = event.match_id
         self.last_t2_ns = event.t2_ns
         self.prev_event = event
-        self.order_fills[event.buy_order_id] = self.order_fills.get(event.buy_order_id, 0) + event.qty
-        self.order_fills[event.sell_order_id] = self.order_fills.get(event.sell_order_id, 0) + event.qty
         self.samples.append((now, event.engine_latency_ns))
         self.total_events += 1
         self.prune(now)
@@ -152,7 +149,6 @@ class ContestantState:
             "score": round(score, 4),
             "correctness": self.correctness,
             "total_events": self.total_events,
-            "tracked_orders": len(self.order_fills),
             "last_match_id": self.last_match_id or 0,
         }
 

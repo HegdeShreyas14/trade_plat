@@ -41,14 +41,14 @@ function formatNumber(value, digits = 0) {
 function normalizeRows(rows) {
   return rows.map((row, index) => ({
     rank: row.rank ?? index + 1,
-    id: row.id ?? row.contestant_id ?? "unknown",
+    id: row.id ?? "unknown",
     score: Number(row.score ?? 0),
     tps: Number(row.tps ?? 0),
-    p50_lat_us: Number(row.p50_lat_us ?? row.engine_p50_us ?? 0),
-    p90_lat_us: Number(row.p90_lat_us ?? row.engine_p90_us ?? 0),
-    p99_lat_us: Number(row.p99_lat_us ?? row.engine_p99_us ?? 0),
+    p50_lat_us: Number(row.p50_lat_us ?? 0),
+    p90_lat_us: Number(row.p90_lat_us ?? 0),
+    p99_lat_us: Number(row.p99_lat_us ?? 0),
     correctness: row.correctness ?? "UNKNOWN",
-    total_events: Number(row.total_events ?? row.consumed_total ?? 0),
+    total_events: Number(row.total_events ?? 0),
     last_match_id: Number(row.last_match_id ?? 0),
   }));
 }

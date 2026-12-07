@@ -12,14 +12,12 @@
 4. [The Matching Engine (C++)](#4-the-matching-engine-c)
    - [main.cpp](#maincpp)
    - [Order.h / Order.cpp](#orderh--ordercpp)
-   - [trade.h](#tradeh)
    - [Protocol.h — The Inbound Wire Format](#protocolh--the-inbound-wire-format)
    - [MarketEvents.h — The Outbound Wire Format](#marketeventsh--the-outbound-wire-format)
    - [OrderBook.h](#orderbookh)
    - [MatchingEngine.h / MatchingEngine.cpp](#matchingengineh--matchingenginecpp)
    - [MPSCQueue.h](#mpscqueueh)
    - [SPSCQueue.h](#spscqueueh)
-   - [MemoryPool.h](#memorypoolh)
    - [KafkaOffloader.h](#kafkaoffloaderh)
    - [networking/TCPServer.h / TCPServer.cpp](#networkingtcpserverh--tcpservercpp)
    - [matching-engine/Dockerfile](#matching-enginedockerfile)
@@ -226,8 +224,6 @@ The entry point. It performs three actions and then sleeps forever:
 2. Constructs `TCPServer` on port 8080 and calls `server.start()`, which creates the epoll descriptor and spawns the TCP thread.
 3. Enters an infinite `sleep_for(1s)` loop — the main thread has no work to do. The actual work is distributed across the three pinned threads.
 
-The `server.stop()` and `engine.stop()` calls after the loop are dead code (the loop never exits), but they represent the correct teardown order: first drain the network, then drain the matching queue.
-
 ### `Order.h` / `Order.cpp`
 
 The in-memory representation of an order inside the engine. Distinct from the wire format (`OrderMessage`).
@@ -241,15 +237,10 @@ struct Order {
     long long t0;      // bot-generation timestamp (nanoseconds)
     long long t1;      // gateway-ingest timestamp (nanoseconds, set in TCPServer)
     long long seqNo;   // global monotonic counter, assigned on construction
-    long long timestamp; // wall-clock in milliseconds (unused in hot path)
 };
 ```
 
 `seqNo` is critical: it is a global static counter incremented atomically every time an `Order` is constructed. This gives a total ordering across all orders regardless of which TCP connection they arrived on. The matching engine uses `seqNo` to determine the **maker** (the order that arrived first) vs the **taker** (the order that crossed the spread). The execution price is set to the maker's limit price, which is standard price-time priority matching.
-
-### `trade.h`
-
-An older internal struct that holds executed trade data in memory. It is declared in `MatchingEngine.h` (`std::vector<Trade> tradeHistory`) but `tradeHistory` is never populated in the current matching logic — the engine switched to publishing `TradeEvent` directly to Kafka. `trade.h` is a legacy artifact from a version before Kafka was added.
 
 ### `Protocol.h` — The Inbound Wire Format
 
@@ -369,12 +360,6 @@ A **Single-Producer Single-Consumer** lock-free ring buffer, simpler than MPSC.
 `head_` uses `memory_order_release` on store (after writing data) so the consumer sees the data before it sees the updated head. `tail_` can be `memory_order_relaxed` on the consumer's store since only the consumer updates it.
 
 This is used between the matching loop (producer, Core 1) and the Kafka offloader (consumer, Core 3). The ring buffer absorbs bursts: if Kafka is temporarily slow, the engine can keep producing matches without blocking.
-
-### `MemoryPool.h`
-
-A fixed-size slab allocator with a free-list. Pre-allocates a `block_size` array of `Slot` structs (each containing aligned storage for one `T`). Freed slots are linked into a singly-linked list via `Slot::next`. Allocation pops from the free list; deallocation pushes back.
-
-This is defined but **not currently used in the hot path** — the engine allocates `Order` objects on the stack and passes them by value into the MPSC queue. `MemoryPool` is present for future use if the design moves to heap-allocated orders.
 
 ### `KafkaOffloader.h`
 

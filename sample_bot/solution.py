@@ -1,5 +1,4 @@
 # solution.py
-import random
 
 def on_market_update(market_snapshot, exchange):
     symbol = market_snapshot.get("symbol", "BTCUSD")

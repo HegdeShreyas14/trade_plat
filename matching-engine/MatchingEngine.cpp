@@ -266,6 +266,3 @@ void MatchingEngine::cancelOrder(int orderid) {
         if (levelIt->second.empty()) book.sellOrders.erase(levelIt);
     }
 }
-
-void MatchingEngine::printTradeHistory() {}
-void MatchingEngine::printOrderBook() {}

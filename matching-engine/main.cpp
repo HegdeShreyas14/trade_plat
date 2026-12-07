@@ -1,9 +1,7 @@
 #include <iostream>
-#include <string>
 #include <thread>
 #include <chrono>
 
-#include "OrderBook.h"
 #include "MatchingEngine.h"
 #include "networking/TCPServer.h"
 
@@ -29,15 +27,4 @@ int main() {
     while(true) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-
-    std::cout << "Terminating runtime gracefully...\n";
-
-    // Clean teardown
-    server.stop();
-    engine.stop();
-    
-    std::cout << "Final order book state:\n";
-    engine.printOrderBook();
-
-    return 0;
 }

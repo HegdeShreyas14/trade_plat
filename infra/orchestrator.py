@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import time
-import zipfile
 
 
 class BenchmarkOrchestrator:
@@ -13,10 +11,8 @@ class BenchmarkOrchestrator:
         self.namespace = namespace
         self.repo_root = repo_root  
         self.client = None
-        self.config = None
         self.ApiException = None
         self.core = None
-        self.apps = None
         self.networking = None
 
     def connect(self):
@@ -34,10 +30,8 @@ class BenchmarkOrchestrator:
             config.load_kube_config()
 
         self.client = client
-        self.config = config
         self.ApiException = ApiException
         self.core = client.CoreV1Api()
-        self.apps = client.AppsV1Api()
         self.networking = client.NetworkingV1Api()
 
     def auto_detect_and_build(self, unzip_dir, submission_id):
@@ -164,33 +158,6 @@ class BenchmarkOrchestrator:
             if exc.status != 409:
                 raise
 
-    def ensure_exchange_service(self):
-        body = self.client.V1Service(
-            metadata=self.client.V1ObjectMeta(
-                name="central-exchange-gateway",
-                namespace=self.namespace,
-                labels={"app": "central-exchange-core"},
-            ),
-            spec=self.client.V1ServiceSpec(
-                type="ClusterIP",
-                selector={"app": "central-exchange-core"},
-                ports=[
-                    self.client.V1ServicePort(
-                        name="websocket",
-                        protocol="TCP",
-                        port=8080,
-                        target_port=8080,
-                    )
-                ],
-            ),
-        )
-        try:
-            self.core.create_namespaced_service(self.namespace, body)
-            print("[k8s] service/central-exchange-gateway deployed")
-        except self.ApiException as exc:
-            if exc.status != 409:
-                raise
-
     def ensure_network_policy(self):
         # NOTE: Using a local target-gateway bridge bypass requires opening egress restrictions.
         policy = self.client.V1NetworkPolicy(
@@ -220,50 +187,7 @@ class BenchmarkOrchestrator:
             if exc.status != 409:
                 raise
 
-    def deploy_exchange_core(self, cpu, memory):
-        """Deploys your stable C++ Core Orderbook Exchange to listen for trade frames."""
-        image_tag = "iicpc-matching-engine:latest"
-        subprocess.run(["docker", "build", "-f", "matching-engine/Dockerfile", "-t", image_tag, self.repo_root], check=True)
-
-        container = self.client.V1Container(
-            name="exchange-core-engine",
-            image=image_tag,
-            image_pull_policy="IfNotPresent",
-            ports=[self.client.V1ContainerPort(container_port=8080, name="websocket")],
-            resources=self.client.V1ResourceRequirements(
-                requests={"cpu": cpu, "memory": memory}, limits={"cpu": cpu, "memory": memory}
-            ),
-            security_context=self.client.V1SecurityContext(
-                allow_privilege_escalation=False, read_only_root_filesystem=True, capabilities=self.client.V1Capabilities(drop=["ALL"])
-            ),
-        )
-
-        engine_pod_security_context = self.client.V1PodSecurityContext(
-            run_as_non_root=True,
-            run_as_user=10001
-        )
-
-        deployment = self.client.V1Deployment(
-            metadata=self.client.V1ObjectMeta(name="central-exchange-core", namespace=self.namespace, labels={"app": "central-exchange-core"}),
-            spec=self.client.V1DeploymentSpec(
-                replicas=1,
-                selector=self.client.V1LabelSelector(match_labels={"app": "central-exchange-core"}),
-                template=self.client.V1PodTemplateSpec(
-                    metadata=self.client.V1ObjectMeta(labels={"app": "central-exchange-core"}),
-                    spec=self.client.V1PodSpec(
-                        security_context=engine_pod_security_context,
-                        containers=[container]
-                    )
-                )
-            )
-        )
-        try:
-            self.apps.create_namespaced_deployment(self.namespace, deployment)
-            print("[k8s] Central C++ Engine Core started.")
-        except self.ApiException as exc:
-            if exc.status != 409: raise
-
-    def spawn_contestant_sandbox_pod(self, image_tag, duration):
+    def spawn_contestant_sandbox_pod(self, image_tag):
         """Spawns the user's compiled dynamic agent container inside the network jail."""
         if not image_tag:
             image_tag = "contestant-agent:anonymous_quant_bot"
@@ -360,7 +284,7 @@ class BenchmarkOrchestrator:
         print("[cleanup] reaping benchmark resources")
         self.delete_old_sandbox_pod(wait=False)
 
-    def start_scoring_engine(self, contestant_id, duration):
+    def start_scoring_engine(self, contestant_id):
         """Launch a per-evaluation scoring engine subprocess. Returns the Popen handle."""
         kafka_brokers = os.getenv("KAFKA_BROKERS", "localhost:9092")
         redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -401,10 +325,10 @@ class BenchmarkOrchestrator:
 
             # Start a dedicated scoring engine for this contestant before the pod launches
             # so it catches all trade events produced during the evaluation window.
-            scoring_proc = self.start_scoring_engine(args.sub_id, args.duration)
+            scoring_proc = self.start_scoring_engine(args.sub_id)
 
             # Deploy the contestant's container into the K8s network-policy sandbox
-            self.spawn_contestant_sandbox_pod(contestant_image, args.duration)
+            self.spawn_contestant_sandbox_pod(contestant_image)
             self.wait_for_agent_completion(args.duration + 30)
         finally:
             if scoring_proc is not None:
@@ -423,8 +347,6 @@ def parse_args():
     parser.add_argument("--namespace", default="evaluation-sandbox")
     parser.add_argument("--repo-root", default=".")
     parser.add_argument("--keep-resources", action="store_true")
-    parser.add_argument("--cpu", default="2")
-    parser.add_argument("--memory", default="1Gi")
     parser.add_argument("--duration", type=int, default=30)
     return parser.parse_args()
 

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -30,6 +31,12 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 LEADERBOARD_KEY = os.getenv("REDIS_LEADERBOARD_KEY", "leaderboard:scores")
 REDIS_CHANNEL = os.getenv("REDIS_CHANNEL", "leaderboard_updates")
 TMP_UPLOAD_DIR = "/tmp/sandbox_uploads"
+
+# contestant_id becomes a directory under TMP_UPLOAD_DIR (which is rmtree'd on
+# re-upload), a Docker image tag, and a Kafka consumer group. Restricting it to
+# this alphabet keeps it from escaping the upload directory via "/" or "..", and
+# keeps it a valid image tag. Must start alphanumeric so it can't be "-" or ".".
+CONTESTANT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 if FastAPI is None:
     raise RuntimeError("fastapi is not installed. Run: pip install -r telemetry/requirements.txt")
@@ -93,6 +100,12 @@ async def receive_submission(
     """
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Invalid layout footprint. Submission package must be a .zip archive.")
+
+    if not CONTESTANT_ID_PATTERN.fullmatch(contestant_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Contestant name must be 1-64 characters of letters, digits, '-' or '_', starting with a letter or digit.",
+        )
 
     contestant_dir = os.path.join(TMP_UPLOAD_DIR, contestant_id)
     if os.path.exists(contestant_dir):

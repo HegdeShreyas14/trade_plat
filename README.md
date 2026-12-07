@@ -5,71 +5,51 @@
 [![Vite](https://img.shields.io/badge/Vite-5-646CFF.svg?style=for-the-badge&logo=vite)](#)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB.svg?style=for-the-badge&logo=python)](#)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.x-009688.svg?style=for-the-badge&logo=fastapi)](#)
-[![C++](https://img.shields.io/badge/C++-17/20-00599C.svg?style=for-the-badge&logo=c%2B%2B)](#)
+[![C++](https://img.shields.io/badge/C++-17-00599C.svg?style=for-the-badge&logo=c%2B%2B)](#)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Minikube-326CE5.svg?style=for-the-badge&logo=kubernetes)](#)
 [![Apache Kafka](https://img.shields.io/badge/Apache_Kafka-Distributed-000000.svg?style=for-the-badge&logo=apachekafka)](#)
 
-The HFT Market Simulator is a real-time distributed trading platform evaluation mesh. It automatically compiles, sandboxes, and benchmarks polyglot algorithmic trading agents (Python, C++, Go, Rust) against a low-latency native C++ matching engine loop. Telemetry is streamed dynamically to provide microsecond-resolution latency analytics and order-book metrics. The measured baseline is a P50 of 3.56 µs and a P99 of 16.62 µs of engine-internal matching latency at ~7,760 trades/s — see `results/` for the full benchmark.
+The HFT Market Simulator is a platform for trading competitions. A contestant uploads a trading bot; the platform builds it into a container, runs it in a Kubernetes sandbox against a C++ matching engine, and scores the trades the engine reports on a live leaderboard.
+
+The baseline engine measures a median P50 of 3.56 µs and P99 of 16.62 µs of engine-internal matching latency at about 7,760 trades/s; see `results/` for the full benchmark. Every percentile in that run is a multiple of 1.19 µs, the tick of the system clock on the machine that ran it, so treat figures under about 10 µs as approximate.
 
 ---
 
 ## Architecture Overview
 
-The platform uses a decoupled distributed pipeline to ensure high throughput and uncompromised evaluation accuracy. The frontend tracking dashboard visualizes live scores, throughput (TPS), and tail-latency percentiles via standard SSE (Server-Sent Events). The async FastAPI backend ingests submission packages, while a dedicated Kubernetes controller manages unprivileged container lifecycles within hardened isolation cells.
+The matching engine publishes every trade to Kafka. A separate scoring engine consumes those trades, checks them, and writes rolling throughput, latency and correctness figures to Redis. The FastAPI service serves those figures to the React leaderboard over Server-Sent Events, and accepts uploads. The orchestrator builds an uploaded bot into an image and runs it as a pod in Minikube, from where it sends orders to the engine.
 
 ```mermaid
 graph TD
-    subgraph Frontend_UI [Dashboard Layer]
-        UI[React Scoreboard View]
-        Vite[Vite Hot Reload Engine]
-        UI --> Vite
-    end
-
-    subgraph Backend_Gateway [API & Messaging Layer]
-        API[FastAPI Gateway Engine]
-        Ingester[Asynchronous Telemetry Ingester]
-        Kafka[[Apache Kafka Event Broker]]
-        Redis[(Redis Aggregation Cache)]
-        
-        API --> Ingester
-        Ingester <--> Kafka
-        Ingester <--> Redis
-    end
-
-    subgraph Native_Core [Exchange Execution Layer]
-        Engine[C++ Matching Engine Loop]
-        Epoll[Non-Blocking Epoll Layer]
-        Engine --> Epoll
-    end
-
-    subgraph Isolation_Mesh [Sandbox Container Grid]
-        K8s[Minikube Cluster Target]
-        NetPol[NetworkPolicy Isolation Jail]
-        Agent[Unprivileged Contestant Pod]
-        
-        K8s --> NetPol
-        NetPol --> Agent
-    end
-
-    UI <-->|SSE Stream / Port 8000| API
-    API -->|Async Spawn| K8s
-    Agent -->|TCP Orders / Port 8080| Epoll
-    Engine -->|Trade Events| Kafka
-
+    UI[React leaderboard] <-->|SSE, port 8000| API[FastAPI service]
+    API -->|reads scores| Redis[(Redis)]
+    Orch[Orchestrator, on the host] -->|docker build, create pod| K8s[Minikube namespace evaluation-sandbox]
+    K8s --> Bot[Contestant bot pod]
+    Bot -->|WebSocket orders, port 8080| Engine[C++ matching engine]
+    Engine -->|trade events| Kafka[[Kafka]]
+    Kafka --> Scoring[Scoring engine]
+    Scoring -->|scores| Redis
 ```
 
-## How Local Isolation Powers the Sandbox
+## How the Sandbox Works
 
-The platform utilizes a customized **Kubernetes Orchestration Controller** via the native `kubernetes-client` Python SDK. Instead of exposing the host operating system to arbitrary contestant code executions, the orchestrator walks through unzipped workspaces recursively, identifies the source language rules, and multi-stage compiles an unprivileged container on the fly.
+`infra/orchestrator.py` looks at the files in a submission and picks a Dockerfile template: Rust, Go, Python, or C++ as the fallback. It builds the image with `docker build` on the host, inside Minikube's Docker daemon, and then runs it as a pod in the `evaluation-sandbox` namespace:
 
-These sandboxed containers are dropped directly into a rigid Kubernetes `Namespace` wrapped inside a strict egress `NetworkPolicy`. This prison mesh blocks all external internet requests, while bridging back to the matching engine on the host via the `EXCHANGE_HOST` gateway address (default `10.0.2.2` for VM-based Minikube drivers; configurable for the Docker driver — see setup instructions).
+- The pod runs as a non-root user (UID 10002), with all Linux capabilities dropped, privilege escalation disabled, the runtime's default seccomp profile, and no service account token.
+- A NetworkPolicy allows the pod outbound connections on TCP port 8080 only, to any address, because the engine runs on the host. The pod reaches it through `EXCHANGE_HOST` (default `10.0.2.2`, the host as seen from VM-based Minikube drivers).
+- The pod is told how long the evaluation lasts through `EVALUATION_DURATION_SECONDS`, and the orchestrator waits for it to finish.
+
+Limits to be aware of:
+
+- **NetworkPolicy is only enforced if the cluster's network plugin supports it.** Minikube's default plugin does not, so start it with `--cni=calico` (see Setup).
+- **The build itself is not sandboxed.** `docker build` runs the submission's build steps with network access.
+- **Only Python bots are supported in practice.** The SDK (`sample_bot/sandbox_sdk.py`) is Python only. The Go and Rust templates are untested, and the C++ template always fails at its `COPY` steps.
 
 ## Key Features
 
-* **Polyglot Compilation Deck:** Automatically parses project workspaces to containerize Python, Rust, Go, or C++ source zips dynamically.
-* **Low-Latency Matching Core:** A multi-threaded C++ exchange application using a non-blocking Linux `epoll` socket stack to minimize jitter.
-* **Live Metrics Streaming:** Computes real-time P50, P90, and P99 execution latency brackets and streams updates via Server-Sent Events (SSE).
-* **Theme-Aware Interface:** A high-density dashboard built to monitor total fills, order book depths, and comparative rank standings instantly.
+* **Low-latency matching core:** a C++ engine behind a non-blocking `epoll` WebSocket gateway, with lock-free queues between the gateway, the matching thread and the Kafka publisher.
+* **Correctness checks:** the scoring engine checks every trade's sequence, price priority and timestamps, and marks a contestant failed on any violation.
+* **Live leaderboard:** score, trades per second, P50/P90/P99 latency and correctness per contestant, streamed over SSE, with light and dark themes.
 
 ---
 
@@ -77,71 +57,96 @@ These sandboxed containers are dropped directly into a rigid Kubernetes `Namespa
 
 ### Prerequisites
 
-1. **Linux Host Environment** (Ubuntu/Debian or Arch Linux)
+1. **Linux host** (Ubuntu/Debian or Arch Linux)
 2. **Docker Engine** and **Docker Compose** (v2)
-3. **Minikube** installed and on your system path
-4. **Python 3.11+** with `pip` (for the orchestrator, which runs on the host)
+3. **Minikube** on your `PATH`
+4. **Python 3.11+** with `pip`, for the orchestrator, which runs on the host
 
 ### Startup
 
-**Step 1 — Install orchestrator dependencies**
+**Step 1: install the orchestrator's dependencies**
+
+The orchestrator also starts a scoring engine for each evaluation, so it needs the telemetry packages as well.
 ```bash
 git clone https://github.com/HegdeShreyas14/trade_plat.git
 cd trade_plat
-pip install -r infra/requirements.txt
+pip install -r infra/requirements.txt -r telemetry/requirements.txt
 ```
 
-**Step 2 — Start Minikube and point Docker at its daemon**
+**Step 2: bring up the stack**
 
-The matching engine image must be built inside Minikube's Docker daemon so K8s can pull it without a registry. Run these two commands **before** `docker compose`:
-```bash
-minikube start --driver=docker
-eval $(minikube docker-env)
-```
-
-> **Docker driver on Linux only:** the default host gateway address `10.0.2.2` does not apply with this driver. Export the correct host IP so bot pods can reach the matching engine:
-> ```bash
-> export EXCHANGE_HOST=$(minikube ssh -- ip route show default | awk '{print $3}')
-> ```
-
-**Step 3 — Bring up the full stack**
+Run this with your normal Docker daemon, not Minikube's:
 ```bash
 docker compose up -d
 ```
 
-This single command builds and starts everything:
-- Apache Kafka + Zookeeper
+This builds and starts:
+- Kafka and Zookeeper
 - Redis
-- C++ matching engine (port 8080)
-- Telemetry / scoring API (port 8000)
-- React leaderboard frontend (port 5173)
+- the C++ matching engine (port 8080)
+- the telemetry API (port 8000)
+- the scoring engine
+- the React leaderboard (port 5173)
 
-Wait ~30 seconds for Kafka to become healthy, then open:
+Wait about 30 seconds for Kafka to become healthy, then open:
 
-* **Dashboard UI:** http://localhost:5173
-* **Gateway API:** http://localhost:8000
+* **Leaderboard:** http://localhost:5173
+* **API:** http://localhost:8000
 
-### Submitting a bot
+If something else on the host already uses port 6379, set `REDIS_HOST_PORT` to another port before `docker compose up`.
 
-1. Open http://localhost:5173
-2. Enter a unique contestant name in the text field
-3. Upload a `.zip` containing your trading logic
+**Step 3: start Minikube**
 
-The zip must include:
-- `sandbox_sdk.py` — copied from `sample_bot/sandbox_sdk.py` (platform harness, do not modify)
-- `solution.py` — your code; must define `on_market_update(market_tick, exchange)`
-- `requirements.txt` — any extra pip dependencies
+Calico is the network plugin here because Minikube's default one ignores NetworkPolicy, which would leave the sandbox with unrestricted network access.
+```bash
+minikube start --driver=docker --cni=calico
+```
 
-The `on_market_update` callback receives a simulated market tick and an `exchange` handle. Call `exchange.submit_order("BUY" | "SELL", price, quantity)` to place orders. Scores appear on the leaderboard in real time.
+### Evaluating a bot
+
+A submission is a `.zip` containing:
+- `sandbox_sdk.py`: copied unchanged from `sample_bot/sandbox_sdk.py`
+- `solution.py`: your code, which must define `on_market_update(market_tick, exchange)`
+- `requirements.txt`: any extra pip dependencies
+
+`on_market_update` receives a simulated market tick and an `exchange` handle. Call `exchange.submit_order("BUY" | "SELL", price, quantity)` to place orders.
+
+The upload form on the leaderboard does not evaluate bots yet when the stack runs under Docker Compose. The API extracts the zip and starts the orchestrator inside its own container, which has no Docker CLI and no access to Minikube, so the build fails there. Until that is fixed, run the orchestrator on the host, from the repository root:
+
+```bash
+eval $(minikube docker-env)   # build contestant images where Minikube can run them
+export EXCHANGE_HOST=$(minikube ssh -- ip route show default | awk '{print $3}')  # Docker driver only
+
+mkdir -p /tmp/sandbox_uploads/alice
+unzip my_bot.zip -d /tmp/sandbox_uploads/alice
+python3 infra/orchestrator.py --sub-id alice --duration 30
+```
+
+The orchestrator builds the image, runs the bot for `--duration` seconds, and scores the trades it produces. Scores appear on the leaderboard as they come in. The scoring engine connects to Kafka on `localhost:9092` and Redis on `localhost:6379`. If you changed `REDIS_HOST_PORT`, set `REDIS_URL` to match.
+
+`EXCHANGE_HOST` tells the bot pod how to reach the engine on the host. The default, `10.0.2.2`, is only correct for VM-based drivers such as VirtualBox or KVM.
 
 ### Checking service health
 ```bash
 docker compose ps
 docker compose logs matching-engine
+docker compose logs scoring-engine
 docker compose logs telemetry-api
 ```
 
+### Running the tests
 
+From the repository root:
+```bash
+pip install -r telemetry/requirements.txt -r infra/requirements.txt -r sample_bot/requirements.txt httpx pytest
+pytest telemetry/tests infra/tests contract/tests
+python3 telemetry/scoring_engine.py --self-test
+
+g++ -std=c++17 -I matching-engine matching-engine/tests/test_orderbook.cpp -o /tmp/test_orderbook && /tmp/test_orderbook
+g++ -std=c++17 -I matching-engine matching-engine/tests/test_protocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
+```
+
+The gateway and contract tests have their build commands at the top of each file.
 
 ---
 
@@ -149,19 +154,6 @@ docker compose logs telemetry-api
 
 | Endpoint | Method | Description |
 | --- | --- | --- |
-| `/api/v1/leaderboard` | `GET` | Returns instant snapshot cache records of running contestant scores. |
-| `/api/v1/leaderboard/stream` | `GET` | Establishes persistent Server-Sent Events (SSE) telemetry data pipelines. |
-| `/api/v1/submissions/upload` | `POST` | Ingests contestant code archives, runs unzipped walkers, and triggers async builds. |
-| `/health` | `GET` | Verification path confirming cluster API layer connectivity states. |
-
----
-
-## Design System Reference
-
-| Element | Description |
-| --- | --- |
-| **Typography** | Inter (UI metric modules), JetBrains Mono (Leaderboard tables, console log dumps) |
-| **Color Space** | Primary dark slate theme backdrop, Emerald active status nodes, Amber parsing tickers, Burnt Orange latency profiling strokes. |
-| **UX Highlights** | Glassmorphism dashboard panel elements, micro-glow connection indicators, and low-overhead viewport component rendering loops. |
-
-
+| `/api/v1/leaderboard` | `GET` | Current scores for every contestant, read from Redis. |
+| `/api/v1/leaderboard/stream` | `GET` | The same scores as a Server-Sent Events stream. |
+| `/api/v1/submissions/upload` | `POST` | Multipart form with `contestant_id` (letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters) and `file` (a `.zip`). Extracts the zip and starts the orchestrator in the background; see Evaluating a bot for its limits under Compose. |

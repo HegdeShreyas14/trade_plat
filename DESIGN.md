@@ -481,9 +481,10 @@ The platform harness that every Python contestant's ZIP must include (unchanged)
 
 1. Reads `EXCHANGE_GATEWAY_URL` from environment (set to `ws://10.0.2.2:8080` inside the K8s pod).
 2. Reads `CONTESTANT_ID` from environment (set by orchestrator to the submission ID).
-3. Opens an async WebSocket connection using the `websockets` library.
-4. In a loop: generates a mock market tick with a random price in [148, 155] and calls the contestant's `on_market_update(tick, exchange)`.
-5. Sleeps 1 second between ticks.
+3. Reads `EVALUATION_DURATION_SECONDS` from environment (set by orchestrator to `--duration`). When set, the harness trades for that long, then disconnects and exits so the pod completes; unset or `0` runs until interrupted, for local testing.
+4. Opens an async WebSocket connection using the `websockets` library.
+5. In a loop: generates a mock market tick with a random price in [148, 155] and calls the contestant's `on_market_update(tick, exchange)`.
+6. Sleeps 1 second between ticks.
 
 **`ExchangeConnection.submit_order(direction, price, quantity)`:**
 
@@ -725,7 +726,7 @@ ENTRYPOINT ["python", "sandbox_sdk.py"]
 ```
 If `sandbox_sdk.py` is nested inside a subdirectory of the ZIP, the relative path is computed and used directly.
 
-**`start_scoring_engine(contestant_id, duration)`:**
+**`start_scoring_engine(contestant_id)`:**
 
 ```python
 cmd = [sys.executable, "-u", "telemetry/scoring_engine.py",
@@ -747,7 +748,8 @@ Started before the contestant pod to minimize the window between bot connection 
 target_host = os.getenv("EXCHANGE_HOST", "10.0.2.2")
 env=[
     V1EnvVar("EXCHANGE_GATEWAY_URL", f"ws://{target_host}:8080"),
-    V1EnvVar("CONTESTANT_ID", image_tag.split(":")[-1])
+    V1EnvVar("CONTESTANT_ID", image_tag.split(":")[-1]),
+    V1EnvVar("EVALUATION_DURATION_SECONDS", str(duration)),
 ]
 ```
 

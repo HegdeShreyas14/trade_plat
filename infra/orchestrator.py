@@ -187,7 +187,7 @@ class BenchmarkOrchestrator:
             if exc.status != 409:
                 raise
 
-    def spawn_contestant_sandbox_pod(self, image_tag):
+    def spawn_contestant_sandbox_pod(self, image_tag, duration):
         """Spawns the user's compiled dynamic agent container inside the network jail."""
         if not image_tag:
             image_tag = "contestant-agent:anonymous_quant_bot"
@@ -220,7 +220,10 @@ class BenchmarkOrchestrator:
                         image_pull_policy="IfNotPresent",
                         env=[
                             self.client.V1EnvVar(name="EXCHANGE_GATEWAY_URL", value=f"ws://{target_host}:8080"),
-                            self.client.V1EnvVar(name="CONTESTANT_ID", value=image_tag.split(":")[-1])
+                            self.client.V1EnvVar(name="CONTESTANT_ID", value=image_tag.split(":")[-1]),
+                            # Without this the SDK trades forever, the pod never completes,
+                            # and every evaluation ends in wait_for_agent_completion's timeout.
+                            self.client.V1EnvVar(name="EVALUATION_DURATION_SECONDS", value=str(duration)),
                         ],
                         resources=self.client.V1ResourceRequirements(
                             requests={"cpu": "2", "memory": "1Gi"},
@@ -328,7 +331,7 @@ class BenchmarkOrchestrator:
             scoring_proc = self.start_scoring_engine(args.sub_id)
 
             # Deploy the contestant's container into the K8s network-policy sandbox
-            self.spawn_contestant_sandbox_pod(contestant_image)
+            self.spawn_contestant_sandbox_pod(contestant_image, args.duration)
             self.wait_for_agent_completion(args.duration + 30)
         finally:
             if scoring_proc is not None:

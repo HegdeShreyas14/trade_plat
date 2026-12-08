@@ -60,6 +60,7 @@
 12. [Timestamp and Latency Model](#12-timestamp-and-latency-model)
 13. [Scoring Formula](#13-scoring-formula)
 14. [Thread and Process Map](#14-thread-and-process-map)
+15. [Exchange Submissions (in progress)](#15-exchange-submissions-in-progress)
 
 ---
 
@@ -72,6 +73,8 @@ This platform is a real-time algorithmic trading competition infrastructure. A c
 3. The bot trades against a low-latency C++ matching engine over WebSocket.
 4. Every executed trade is published to Apache Kafka and consumed by a scoring engine.
 5. Scores (based on throughput and latency) are written to Redis and streamed live to a leaderboard in the browser.
+
+That is the flow this document describes. The platform is being reworked so that contestants submit the exchange instead, and the platform's bots drive it; section 15 covers the protocol for that and the plan.
 
 The point of the system is not just to evaluate strategies but to stress-test their *order submission quality* — how fast they submit, how often they generate real trades (crossing the spread), and whether they respect the engine's wire protocol correctly.
 
@@ -1320,3 +1323,41 @@ Orchestrator process (meant to be spawned by telemetry-api; under Compose, run i
 ```
 
 This map shows the full concurrency picture: the matching engine achieves low latency by dedicating CPU cores to specific tasks, while the Python layer achieves concurrency through asyncio coroutines rather than threads.
+
+---
+
+## 15. Exchange Submissions (in progress)
+
+The platform is moving from contestants submitting trading bots to contestants submitting the **exchange**. A submission will be a C++ matching engine. The platform's bot fleet sends it orders, and the submission is judged on latency, throughput and correctness. Only the first step, the protocol, exists so far.
+
+### Why change
+
+The current flow measures the engine with timestamps the engine and the bots write themselves (section 12). That is acceptable while the platform owns the engine. Once the engine is the contestant's code, it is not: a submission could report any latency it likes. The measurement has to move to the client side, where the platform controls the clock. The scoring engine's correctness checks also depend on the engine publishing well-formed trade events to Kafka. Those checks are heuristics, not a comparison against a known-correct answer.
+
+### The protocol: `contract/`
+
+| File | Purpose |
+|---|---|
+| `PROTOCOL.md` | The rules contestants implement: connections, framing, every message, matching rules, the order of replies, what is measured |
+| `exchange_protocol.h` | The byte layout as self-contained C++ structs, with `static_assert`s on sizes and offsets. Contestants include or copy it |
+| `protocol.py` | The same layout in Python for the bot fleet, with a stream reader that reassembles messages split across TCP reads |
+| `tests/` | Both implementations checked against one set of example bytes, which are also printed in `PROTOCOL.md` |
+
+Plain TCP on port 9000 replaces WebSocket, so contestants do not have to implement the HTTP upgrade and frame masking before they can start on the matching engine. Every message has a fixed size and a 4-byte header (type, version, length).
+
+Decisions worth knowing when changing it:
+
+- **Prices are `int64` ticks.** Floating-point prices make two correct engines disagree in the last bit, which rules out comparing outputs byte for byte. A `double` price is also what made NaN a problem in the current gateway.
+- **The ACK carries `leaves`, the quantity resting after matching.** Latency is timed from sending a NEW_ORDER to receiving its ACK. If the ACK carried nothing that depends on matching, an engine could acknowledge orders straight from its network thread and post an unbeatable latency without matching anything. With `leaves` in it, the ACK cannot be correct until matching is done.
+- **The order of replies is fixed.** The ACK comes first, then for each trade the resting order's fill, then the incoming order's fill. Reject reasons are checked in a fixed order. `trade_id` counts 1, 2, 3, … across the exchange. With these rules, a single-session run has exactly one correct output.
+- **Order ids are per session.** Two sessions may use the same id. This removes, by design, the collision that exists in the current engine.
+- **Orders from the same session may trade with each other, and resting orders outlive their session.** Both keep the engine simple. Since the platform now controls every client, self-trading can no longer be used to inflate a score.
+
+### The plan
+
+1. **Reference exchange.** Move the current engine onto the protocol, after fixing the order-id collision and the quadratic sweep in `matching()`. It becomes both the correctness reference and the starter code contestants can fork.
+2. **Bot fleet as the load generator.** The bots read replies and time each order from send to ACK on a monotonic clock. They send on a fixed schedule and measure from the scheduled send time, so a stalled engine shows up as latency rather than as missing samples.
+3. **Submission pipeline.** Intake gets a size limit and a submission id derived from a hash of the upload, which also replaces the free-form `contestant_id` path. The build runs in Docker with `--network none` and produces one static binary. Submissions are run one at a time from a Redis queue, and each reports a status: received, building, running, scored, or rejected.
+4. **Correctness replay.** A seeded sequence of orders and cancels goes over one session to both the submission and the reference exchange, and the replies are compared byte for byte. Load runs use many sessions and are scored on latency and throughput only.
+
+The `infra/k8s/` manifests already describe how a submitted exchange should run: a Deployment that accepts connections only from pods labelled `tier=telemetry-bot-fleet`. Docker alone is enough to start with. The manifests are there for when the run step moves into the cluster.

@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <iostream>
 #include <thread>
 #include <chrono>
@@ -6,6 +7,12 @@
 #include "networking/TCPServer.h"
 
 int main() {
+    // stdout is fully buffered when it is not a terminal, which under docker it
+    // never is: the metrics printed every second sat in a 4 KiB buffer and reached
+    // `docker logs` minutes late, or never if the engine was killed. std::cout
+    // writes through stdout, so line-buffering it fixes both.
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+
     std::cout << "Starting Trading Benchmark Evaluator Runtime...\n";
 
     MatchingEngine engine;

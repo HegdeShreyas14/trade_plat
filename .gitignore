@@ -5,6 +5,7 @@
 *.d
 matching-engine/engine
 matching-engine/engine_*
+reference-exchange/build/
 
 # Runtime logs
 *.log

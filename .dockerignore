@@ -8,6 +8,7 @@ matching-engine/engine_*
 matching-engine/*.o
 matching-engine/*.log
 matching-engine/debug_server.debug
+reference-exchange/build
 node_modules
 leaderboard/node_modules
 leaderboard/dist

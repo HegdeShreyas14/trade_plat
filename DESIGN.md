@@ -128,7 +128,7 @@ The point of the system is not just to evaluate strategies but to stress-test th
 └────────────────────────────────────────┘
 ```
 
-**Key design principle:** The matching engine and all telemetry infrastructure run on the host (inside Docker Compose). The contestant's bot runs inside Minikube, isolated from the internet by a `NetworkPolicy`, and can only egress to port 8080 — the matching engine's WebSocket port exposed on the host.
+**Key design principle:** The matching engine and all telemetry infrastructure run on the host (inside Docker Compose). The contestant's bot runs inside Minikube, behind a `NetworkPolicy` that only allows outbound connections to port 8080, the matching engine's WebSocket port exposed on the host. Because the engine is outside the cluster, the policy cannot name it, so the rule allows port 8080 on any address (see section 7).
 
 ---
 
@@ -680,7 +680,7 @@ COPY infra/ ./infra/
 CMD ["python3", "-u", "-m", "uvicorn", "telemetry.api:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
-The same image serves two purposes in Docker Compose: the `telemetry-api` service runs the default CMD (uvicorn); the scoring engine is launched by the orchestrator as a subprocess inside the container, running `telemetry/scoring_engine.py` directly.
+The same image serves two purposes in Docker Compose: the `telemetry-api` service runs the default CMD (uvicorn), and the `scoring-engine` service overrides the command to run `telemetry/scoring_engine.py` directly. The orchestrator also starts its own per-evaluation scoring engine, as a subprocess of wherever the orchestrator itself runs.
 
 The `python3 -u` flag disables stdout buffering. This is essential: without it, Python buffers stdout when writing to a pipe or file, and log lines may not appear for minutes.
 
@@ -704,11 +704,11 @@ The lifecycle manager for a single contestant's evaluation. Spawned by the API a
 config.load_incluster_config()  # if running inside a K8s pod
 config.load_kube_config()       # fallback: uses ~/.kube/config
 ```
-This is why the telemetry API container needs `~/.kube/config` (or Minikube's kubeconfig) available. In the Docker Compose setup, the kubeconfig is implicitly available because the orchestrator runs as a subprocess of the API, which shares the host filesystem.
+So whatever runs the orchestrator needs Minikube's kubeconfig, and a Docker CLI pointed at Minikube's daemon for the image build. Under Docker Compose the API starts the orchestrator inside its own container, which has neither: the container does not share the host's filesystem, and nothing mounts `~/.kube` or a Docker socket into it. Uploads through the API therefore fail at this step. For now, evaluations are run by starting the orchestrator on the host, as the README describes.
 
-**`ensure_namespace()`:** Creates the `evaluation-sandbox` K8s namespace with `pod-security.kubernetes.io/enforce: restricted` label. The "restricted" Pod Security Standard requires non-root users, read-only root filesystem, dropped capabilities, and no privilege escalation.
+**`ensure_namespace()`:** Creates the `evaluation-sandbox` K8s namespace with `pod-security.kubernetes.io/enforce: restricted` label. The "restricted" Pod Security Standard requires non-root users, all capabilities dropped, no privilege escalation, and a `RuntimeDefault` or `Localhost` seccomp profile. It does not require a read-only root filesystem, and the contestant pod leaves its root filesystem writable.
 
-**`ensure_network_policy()`:** Creates a `NetworkPolicy` that allows egress from contestant pods (labeled `tier=contestant-agent`) only to port 8080/TCP, on any destination IP. All other egress is blocked. This prevents bots from exfiltrating data or calling external APIs.
+**`ensure_network_policy()`:** Creates a `NetworkPolicy` that allows egress from contestant pods (labeled `tier=contestant-agent`) only to port 8080/TCP, on any destination IP. Everything else, DNS included, is blocked. The destination is left open because the engine runs on the host, outside the cluster, so a bot can still reach any internet address that listens on 8080. The policy is also only enforced if the cluster's network plugin implements NetworkPolicy; Minikube's default plugin does not, which is why the README starts Minikube with `--cni=calico`.
 
 **`auto_detect_and_build(unzip_dir, submission_id)`:**
 
@@ -1308,7 +1308,7 @@ Minikube Cluster (separate VM/container):
                     ├── WebSocket connection to ws://EXCHANGE_HOST:8080
                     └── 1-second tick loop → on_market_update() → submit_order()
 
-Host Process (spawned by telemetry-api container):
+Orchestrator process (meant to be spawned by telemetry-api; under Compose, run it on the host instead, see section 7):
 └── Process: python3 infra/orchestrator.py --sub-id <id>
     ├── Talks to Minikube API server (kubectl equivalent)
     ├── Calls docker build (Minikube's daemon via eval $(minikube docker-env))

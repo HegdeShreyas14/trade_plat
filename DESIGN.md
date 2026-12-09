@@ -1328,7 +1328,7 @@ This map shows the full concurrency picture: the matching engine achieves low la
 
 ## 15. Exchange Submissions (in progress)
 
-The platform is moving from contestants submitting trading bots to contestants submitting the **exchange**. A submission will be a C++ matching engine. The platform's bot fleet sends it orders, and the submission is judged on latency, throughput and correctness. Only the first step, the protocol, exists so far.
+The platform is moving from contestants submitting trading bots to contestants submitting the **exchange**. A submission will be a C++ matching engine. The platform's load generator sends it orders, and the submission is judged on latency, throughput and correctness. Three parts exist so far: the protocol, the reference exchange and the load generator. The submission pipeline and the correctness replay are still to come. [`DECISIONS.md`](DECISIONS.md) records the reasoning behind each choice, and its consequences.
 
 ### Why change
 

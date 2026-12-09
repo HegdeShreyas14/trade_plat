@@ -67,6 +67,8 @@ The plan, roughly in order:
 
 Until those land, everything above this section describes the current bot-submission flow.
 
+Why each part is built the way it is, and what each choice led to, is recorded in [`DECISIONS.md`](DECISIONS.md).
+
 ---
 
 ## Setup and Installation

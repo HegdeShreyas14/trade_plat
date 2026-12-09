@@ -6,6 +6,7 @@
 matching-engine/engine
 matching-engine/engine_*
 reference-exchange/build/
+loadgen/build/
 
 # Runtime logs
 *.log

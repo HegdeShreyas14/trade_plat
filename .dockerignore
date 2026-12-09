@@ -9,6 +9,7 @@ matching-engine/*.o
 matching-engine/*.log
 matching-engine/debug_server.debug
 reference-exchange/build
+loadgen/build
 node_modules
 leaderboard/node_modules
 leaderboard/dist

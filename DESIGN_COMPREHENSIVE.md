@@ -2,6 +2,8 @@
 
 > Complete technical reference covering architecture, infrastructure, algorithms, and operational considerations.
 
+> **Status, December 2026.** Sections 1 to 17 describe the original platform, where contestants submit trading bots. That flow still runs, but the platform is being reworked so that contestants submit the exchange instead. Section 18 describes the new architecture and its tech stack. [`DECISIONS.md`](DECISIONS.md) records why each part was chosen and what it led to, and DESIGN.md section 15 tracks the plan.
+
 ---
 
 ## Table of Contents
@@ -23,6 +25,7 @@
 15. [Contestant Upload Flow](#15-contestant-upload-flow)
 16. [Assumptions & Constraints](#16-assumptions--constraints)
 17. [Week 4 — Final Delivery Summary](#17-week-4--final-delivery-summary)
+18. [Exchange Submissions: Architecture and Tech Stack](#18-exchange-submissions-architecture-and-tech-stack)
 
 ---
 
@@ -44,7 +47,7 @@ The HFT Market Simulator is a real-time distributed trading platform for evaluat
 - **Throughput Target**: 10,000+ orders per second
 - **Latency Target**: P99 < 100 microseconds (engine-side only)
 - **Correctness**: Automated validation of all trades against protocol compliance
-- **Isolation**: NetworkPolicy + Pod Security Standard ensures zero escape vectors
+- **Isolation**: NetworkPolicy + Pod Security Standard. The policy allows port 8080 to any address, and is only enforced by a network plugin that supports it (D-08 in DECISIONS.md)
 - **Scaling**: Single-core matching loop handles 170+ concurrent bot connections
 
 ---
@@ -1355,10 +1358,11 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 
 ### Why Kubernetes?
 
-1. **Isolation**: NetworkPolicy, PodSecurityPolicy, seccomp
+1. **Isolation**: NetworkPolicy, Pod Security Standards, seccomp
 2. **Scaling**: Easy to spawn/destroy contestant pods
 3. **Observability**: Native logging, metrics, events
-4. **Production-ready**: Used by 90% of enterprises
+
+How this worked out in practice, including the NetworkPolicy's limits, is in D-08 of DECISIONS.md.
 
 ### Why React + Vite?
 
@@ -1381,11 +1385,25 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 3. **Pub/Sub**: Built-in notifications (no extra broker)
 4. **Ephemeral**: Scores reset between competitions
 
+### Choices for exchange submissions
+
+These apply to the new architecture in section 18. Each has a full record in DECISIONS.md.
+
+- **Plain TCP and fixed-size binary messages, not WebSocket** (D-13). Contestants only have to frame messages, not implement an HTTP upgrade.
+- **Integer price ticks** (D-14) and **a fixed order of replies** (D-16). Together they make a single session's correct output unique, so it can be compared byte for byte.
+- **A single-threaded reference exchange** (D-19). It is deterministic and short, and its book uses a list per price level so fills and cancels are O(1) (D-20).
+- **A C++ load generator** (D-24). Python would add more latency of its own than the reference exchange's whole round trip. It runs **open loop** and measures from the scheduled send time (D-25).
+- **Static binaries in empty images** (D-27): about 3 MB each, with nothing in them but the binary.
+
 ---
 
 ## 13. Architecture Decision Records
 
+These four records predate DECISIONS.md, which now holds every decision, including updated status and consequences for these: ADR-001 is D-02, ADR-002 is D-03, ADR-003 is D-05 and ADR-004 is D-31. Add new decisions there, not here.
+
 ### ADR-001: WebSocket for Bot-Engine Communication
+
+**Status**: Superseded. Exchange submissions use plain TCP (D-13).
 
 **Decision**: Use WebSocket (RFC 6455) instead of raw TCP
 
@@ -1404,6 +1422,8 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 
 ### ADR-002: MPSC Queue for Order Ingress
 
+**Status**: Kept in the old engine. The reference exchange is single-threaded and needs no queue (D-19).
+
 **Decision**: Use lock-free Multi-Producer Single-Consumer queue between TCP and matching
 
 **Rationale**:
@@ -1418,6 +1438,8 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 ---
 
 ### ADR-003: Kafka for Trade Durability
+
+**Status**: Superseded for exchange submissions. Latency is measured by the client (D-25) and correctness by replay against the reference exchange (D-29).
 
 **Decision**: Publish all trades to Kafka before scoring
 
@@ -1434,6 +1456,8 @@ A score of **-1 always ranks last**, regardless of TPS or latency.
 ---
 
 ### ADR-004: eBPF for Kernel-Level Latency
+
+**Status**: Never implemented (D-31).
 
 **Decision**: Optional eBPF-based latency probing (future enhancement)
 
@@ -1636,7 +1660,8 @@ recorded benchmark in `results/`.
 4. **Honest Submissions**: No intentional protocol violations (validated by engine)
 5. **Stateless Matching**: Submit and match only, with no order cancellation or modification.
    The `OrderMessage` wire frame carries no cancel message type, so this is enforced by the
-   protocol rather than by convention -- see Known Limitation 8.
+   protocol rather than by convention -- see Known Limitation 8. The exchange protocol in
+   `contract/` has a CANCEL message, and the reference exchange implements it.
 
 ### Constraints
 
@@ -1667,8 +1692,8 @@ recorded benchmark in `results/`.
 - [x] **Real-Time Dashboard (React)**: Live leaderboard table, bar charts, line charts, theme toggle
 - [x] **Kubernetes Orchestration**: Pod spawning, namespace isolation, network policies, security contexts
 - [x] **Docker Compose (Local)**: Full stack in 7 services, dependency ordering, health checks
-- [x] **Sandbox Security**: Pod Security Standard ("restricted"), capability dropping, read-only root FS
-- [x] **Multi-Language Support**: Auto-detection (Python/Rust/Go/C++), Dockerfile generation
+- [x] **Sandbox Security**: Pod Security Standard ("restricted"), capability dropping. The contestant pod's root filesystem is writable, not read-only.
+- [x] **Multi-Language Support**: Auto-detection (Python/Rust/Go/C++), Dockerfile generation. Only Python works in practice: the SDK is Python-only, and the C++ template always fails at its `COPY` steps (D-09).
 
 ### Known Limitations
 
@@ -1686,18 +1711,22 @@ recorded benchmark in `results/`.
    the newest resting order instead of the oldest passes validation today. Closing this
    requires mirroring inbound orders to their own Kafka topic and replaying them through
    a reference book — which adds a publish to the matching hot path and would move the
-   measured latency figures.
+   measured latency figures. The exchange-submission design closes this differently: the
+   platform controls the input, so it can replay the same orders through the reference
+   exchange and compare the outputs (D-29).
 7. **Fill Accuracy Cannot Be Checked Against Submitted Quantity**: The 60-byte
    `TradeEvent` wire frame carries only the traded quantity, never the quantity the order
    was submitted with. The scoring engine can therefore accumulate fills per order id but
    has no bound to check them against, so an engine that over-fills an order beyond its
    size is not detectable from telemetry. Same fix as above: the inbound order stream has
-   to be observable before this invariant can be evaluated.
+   to be observable before this invariant can be evaluated. For exchange submissions the
+   load generator knows every order it sent, and reports any fill for more than was left.
 8. **Order Cancellation Is Unreachable**: `MatchingEngine::cancelOrder` is implemented
    and its index bookkeeping is now correct and unit-tested, but nothing calls it. The
    `OrderMessage` wire frame has no cancel message type — `side` only distinguishes buy
    from sell — so no client can request a cancellation. The order book's `orderMap` is
    maintained on every insert and fill to support a path that cannot currently be invoked.
+   The exchange protocol has a CANCEL message, and the reference exchange's cancels are O(1).
 
 ### Future Enhancements
 
@@ -1750,9 +1779,93 @@ Not yet measured — these remain design targets rather than results:
 
 ---
 
+## 18. Exchange Submissions: Architecture and Tech Stack
+
+The direction the platform is moving in. Contestants submit a C++ exchange. The platform builds it, runs it, drives it with its own load generator, and checks it against its own reference exchange. Decision numbers (D-NN) refer to [`DECISIONS.md`](DECISIONS.md).
+
+### Components
+
+| Component | Where | Language | Status |
+|---|---|---|---|
+| Protocol contract | `contract/` | C++ header, Python module | Built (D-13 to D-17) |
+| Reference exchange | `reference-exchange/` | C++17 | Built (D-19 to D-23) |
+| Load generator | `loadgen/` | C++17 | Built (D-24 to D-26) |
+| Submission pipeline: intake, build, queue, run | not yet | Python, Docker, Redis | Proposed (D-28) |
+| Correctness replay | not yet | to be decided | Proposed (D-29) |
+| Scores, API, leaderboard | `telemetry/`, `leaderboard/` | Python (FastAPI), React | Exist; need new metrics and a status column |
+
+### Architecture
+
+```text
+                        ┌──────────────────────── planned (D-28) ────────────────────────┐
+ contestant ── upload ──►  intake: size cap,   ──►  build: docker          ──►  queue    │
+                        │  hashed id                --network none,            (Redis),  │
+                        │                           static binary              one run   │
+                        │                                                      at a time │
+                        └──────────────────────────────────────────────────────┬─────────┘
+                                                                               │
+                                                                               ▼
+                                                      ┌──────────────────────────────────┐
+             reference exchange ◄── replay (D-29) ───►│  submission container, port 9000 │
+             (same orders, compare bytes)             └──────────────────────────────────┘
+                                                                               ▲
+                                                 loadgen (built) ──────────────┘
+                                                 open loop, many sessions,
+                                                 checks every reply
+
+             loadgen JSON report + replay verdict ──► scores (Redis) ──► API (SSE) ──► leaderboard
+```
+
+### One evaluation, end to end
+
+1. **Intake.** The upload is size-capped, and its id is a hash of its contents. *(planned)*
+2. **Build.** The source is compiled inside Docker with no network, into one static binary. *(planned)*
+3. **Queue.** The submission waits in a Redis queue, so only one runs at a time and runs can't interfere. *(planned)*
+4. **Start.** The binary starts in a container, and the platform waits for port 9000. The contract allows 10 seconds. *(planned; `loadgen --connect-timeout` already does the waiting)*
+5. **Correctness.** A fixed order sequence is sent over one session to the submission and to the reference exchange, and every reply is compared. *(planned)*
+6. **Load.** On a freshly started instance, `loadgen` runs open loop over many sessions. Exit code 1 means a protocol violation. Its JSON report gives order latency from the scheduled send, cancel latency, throughput and send lag. *(built)*
+7. **Score.** The verdict and the figures are written to Redis and streamed to the leaderboard. *(planned; the scoring formula is still to be decided)*
+
+### Tech stack: then and now
+
+| Layer | Bot flow (sections 1–17, being retired) | Exchange submissions |
+|---|---|---|
+| Contestant writes | A Python bot on the platform SDK | A C++ exchange |
+| Wire protocol | WebSocket carrying a 32-byte order, one way only | Plain TCP, six fixed-size message types, with replies (`contract/`) |
+| Prices | `double` | `int64` ticks |
+| Matching | Platform engine: gateway thread, lock-free queue, pinned matching thread, Kafka publisher | The contestant's engine, checked against a single-threaded reference |
+| Order book | `map<double, vector<Order>>`; sweeps O(n²) | `map<int64, list<Order>>` plus an index of list iterators; fills and cancels O(1) |
+| Traffic | Python bot fleet and SDK | C++ load generator, seeded workload |
+| Latency measured by | The engine itself (t2 − t1) | The client, from each order's scheduled send |
+| Correctness checked by | Scorer heuristics over the engine's Kafka events | Per-reply checks under load, plus byte-for-byte replay (planned) |
+| Isolation | Minikube pods, NetworkPolicy | Docker containers, network-free builds (planned); `infra/k8s/` later |
+| Packaging | Alpine-based images | Static binaries on empty images, about 3 MB |
+| Build | Generated Dockerfiles per language | Make for platform code; contestants' CMake, Make or plain sources (planned) |
+| Scores and UI | Kafka → scoring engine → Redis → FastAPI SSE → React | Reports → Redis → FastAPI SSE → React |
+| Tests | pytest; C++ assert programs | The same, plus `make test` per component; each suite checked against planted bugs |
+
+### Measured performance (loopback, December 2026)
+
+| Measurement | Result |
+|---|---|
+| Reference exchange round trip, one order in flight | p50 30 µs, p99 43 µs (100,000 orders) |
+| Same, through Docker's published-port proxy | p50 about 62 µs |
+| Reference exchange under load, 20,000 requests/s | order latency p50 35 µs, p99 68 µs |
+| Reference exchange under load, 200,000 requests/s | order latency p50 162 µs, p99 316 µs |
+| One order sweeping 200,000 resting orders | 0.06 s (old engine: 2.1 s for 40,000, growing as n²) |
+| Load generator keeping to schedule | send lag under 11 µs at p99, up to 200,000 requests/s on 4 threads |
+| Image sizes | reference exchange 2.86 MB, load generator 3.26 MB |
+| `docker stop` of the reference exchange | about 0.5 s (handles SIGTERM) |
+
+### What goes when the bot flow is retired
+
+`sample_bot/`, `bot-fleet/` and `bench/run_loadtest.py`; the orchestrator's language templates; the old engine in `matching-engine/` (WebSocket gateway, Kafka offloader); and the Kafka-based scoring path in `telemetry/scoring_engine.py`. Redis, the API and the leaderboard stay, with new metrics.
+
+---
+
 ## End of Document
 
 This comprehensive design document provides complete technical reference for the HFT Market Simulator platform. For questions, implementation details, or updates, refer to the codebase (`/home/hegde/Desktop/trade_plat`) and the design sources.
 
-**Last Updated**: 2026-06-14  
-**Document Version**: 1.0
+**Last Updated**: 2026-12-07  
+**Document Version**: 1.1

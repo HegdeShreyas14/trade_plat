@@ -60,7 +60,7 @@ Contestants will write the **exchange**, not a trading bot. A submission will be
 The plan, roughly in order:
 
 1. **A fixed protocol.** Done: [`contract/PROTOCOL.md`](contract/PROTOCOL.md) defines it, with a C++ header and a Python version tested against the same bytes. Orders and cancels go in; acks, fills, cancel confirmations and rejects come out, with prices in integer ticks.
-2. **The current engine becomes the reference exchange.** It moves onto the new protocol, after fixing two known problems: order ids from different clients can collide, and an order that sweeps many price levels takes quadratic time.
+2. **A reference exchange.** Done: [`reference-exchange/`](reference-exchange/) implements the protocol. It serves as the correctness reference and as starter code for contestants. It is a new single-threaded program rather than the current engine, and it fixes two of that engine's problems by design: order ids from different clients colliding, and quadratic time when one order sweeps a large price level. The current engine stays until the bot flow is retired.
 3. **The bot fleet becomes the load generator.** It reads the exchange's replies and times each order from send to acknowledgement on its own clock.
 4. **A submission pipeline.** Uploads get a size limit and an id derived from their contents. They are built in Docker with no network access, run one at a time from a queue, and report their status as they go.
 5. **A correctness replay.** A fixed sequence of orders is sent over one connection to both the submission and the reference exchange, and their replies are compared byte for byte.
@@ -156,6 +156,7 @@ From the repository root:
 ```bash
 pip install -r telemetry/requirements.txt -r infra/requirements.txt -r sample_bot/requirements.txt httpx pytest
 pytest telemetry/tests infra/tests contract/tests
+make -C reference-exchange test
 python3 telemetry/scoring_engine.py --self-test
 
 g++ -std=c++17 -I matching-engine matching-engine/tests/test_orderbook.cpp -o /tmp/test_orderbook && /tmp/test_orderbook

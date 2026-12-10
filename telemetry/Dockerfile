@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir \
 
 COPY telemetry/ ./telemetry/
 COPY infra/ ./infra/
+COPY pipeline/ ./pipeline/
 
 # Default command runs the API; scoring-engine overrides this in docker-compose.yml
 CMD ["python3", "-u", "-m", "uvicorn", "telemetry.api:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -16,10 +16,11 @@ except ImportError:
 try:
     from fastapi import FastAPI, UploadFile, File, Form, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import StreamingResponse
+    from fastapi.responses import Response, StreamingResponse
 except ImportError: 
     FastAPI = None
     CORSMiddleware = None
+    Response = None
     StreamingResponse = None
     UploadFile = None
     File = None
@@ -42,6 +43,14 @@ if FastAPI is None:
     raise RuntimeError("fastapi is not installed. Run: pip install -r telemetry/requirements.txt")
 if redis is None:
     raise RuntimeError("redis is not installed. Run: pip install -r telemetry/requirements.txt")
+
+from pipeline import archive as exchange_archive  # noqa: E402
+from pipeline import store as exchange_store  # noqa: E402
+
+# Exchange submissions use a plain (not asyncio) client: their endpoints are
+# ordinary functions, which FastAPI runs in a thread pool.
+exchange_redis = exchange_store.connect(REDIS_URL)
+SUBMISSION_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
 
 app = FastAPI(title="HFT Sandbox Leaderboard API")
 
@@ -146,6 +155,56 @@ async def receive_submission(
         if os.path.exists(contestant_dir):
             shutil.rmtree(contestant_dir)
         raise HTTPException(status_code=500, detail=f"Internal evaluation cluster runtime error: {str(e)}")
+
+
+@app.post("/api/v1/exchange/submissions", status_code=202)
+def submit_exchange(response: Response, file: UploadFile = File(...), contestant_id: str = Form(...)):
+    """Accepts an exchange's source as a zip and queues it to be built and measured.
+
+    Returns 202 with the new record, or 200 with the existing one if the same
+    contestant uploads the same bytes again.
+    """
+    if not CONTESTANT_ID_PATTERN.fullmatch(contestant_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Contestant name must be 1-64 characters of letters, digits, '-' or '_', starting with a letter or digit.",
+        )
+    # Read one byte past the limit, so a larger upload is seen without reading all of it.
+    data = file.file.read(exchange_archive.MAX_UPLOAD_BYTES + 1)
+    if len(data) > exchange_archive.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"The archive is larger than {exchange_archive.MAX_UPLOAD_BYTES // 1024} KiB.")
+    try:
+        exchange_archive.check(data)
+    except exchange_archive.ArchiveError as e:
+        raise HTTPException(status_code=400, detail=f"Archive refused: {e}.")
+    try:
+        sid, created = exchange_store.submit(exchange_redis, contestant_id, data)
+    except exchange_store.Busy as busy:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Submission {busy.submission_id} has not finished yet; upload again once it has.",
+        )
+    if not created:
+        response.status_code = 200
+    return exchange_submission(sid)
+
+
+@app.get("/api/v1/exchange/submissions/{sid}")
+def exchange_submission(sid: str):
+    """A submission's status, and its results or the reason it failed."""
+    record = exchange_store.get(exchange_redis, sid) if SUBMISSION_ID_PATTERN.fullmatch(sid) else None
+    if record is None:
+        raise HTTPException(status_code=404, detail="No such submission.")
+    position = exchange_store.queue_position(exchange_redis, sid)
+    if position is not None:
+        record["queue_position"] = position
+    return record
+
+
+@app.get("/api/v1/exchange/leaderboard")
+def exchange_leaderboard():
+    """Each contestant's latest scored exchange, ranked by p99 order latency."""
+    return exchange_store.leaderboard(exchange_redis)
 
 
 @app.get("/api/v1/leaderboard")

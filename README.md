@@ -62,10 +62,10 @@ The plan, roughly in order:
 1. **A fixed protocol.** Done: [`contract/PROTOCOL.md`](contract/PROTOCOL.md) defines it, with a C++ header and a Python version tested against the same bytes. Orders and cancels go in; acks, fills, cancel confirmations and rejects come out, with prices in integer ticks.
 2. **A reference exchange.** Done: [`reference-exchange/`](reference-exchange/) implements the protocol. It serves as the correctness reference and as starter code for contestants. It is a new single-threaded program rather than the current engine, and it fixes two of that engine's problems by design: order ids from different clients colliding, and quadratic time when one order sweeps a large price level. The current engine stays until the bot flow is retired.
 3. **A load generator.** Done: [`loadgen/`](loadgen/) drives an exchange on a fixed schedule, times every order from its scheduled send to its acknowledgement, and checks every reply for protocol violations. It replaces the bot fleet for exchange submissions; the bot fleet stays for the current flow.
-4. **A submission pipeline.** Uploads get a size limit and an id derived from their contents. They are built in Docker with no network access, run one at a time from a queue, and report their status as they go.
+4. **A submission pipeline.** Done: [`pipeline/`](pipeline/) takes an exchange as a zip of source code. It checks the upload, queues it in Redis, builds it in Docker with no network access, and runs it in a container that can reach nothing but the load generator. It ranks it by the best p99 latency of three load tests. Submissions run one at a time and report their status as they go: queued, building, running, scored or failed, with the reason.
 5. **A correctness replay.** A fixed sequence of orders is sent over one connection to both the submission and the reference exchange, and their replies are compared byte for byte.
 
-Until those land, everything above this section describes the current bot-submission flow.
+Until the bot flow is retired, everything above this section describes it. The exchange flow is in [`pipeline/README.md`](pipeline/README.md).
 
 Why each part is built the way it is, and what each choice led to, is recorded in [`DECISIONS.md`](DECISIONS.md).
 
@@ -157,7 +157,7 @@ docker compose logs telemetry-api
 From the repository root:
 ```bash
 pip install -r telemetry/requirements.txt -r infra/requirements.txt -r sample_bot/requirements.txt httpx pytest
-pytest telemetry/tests infra/tests contract/tests
+pytest telemetry/tests infra/tests contract/tests pipeline/tests
 make -C reference-exchange test
 make -C loadgen test
 python3 telemetry/scoring_engine.py --self-test
@@ -166,7 +166,7 @@ g++ -std=c++17 -I matching-engine matching-engine/tests/test_orderbook.cpp -o /t
 g++ -std=c++17 -I matching-engine matching-engine/tests/test_protocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
 ```
 
-The gateway and contract tests have their build commands at the top of each file.
+The gateway and contract tests have their build commands at the top of each file. Two of the `pipeline/tests` groups need extra tools, and are skipped if those are missing: the queue and API tests need `redis-server`, and the end-to-end tests need Docker. The end-to-end tests take about a minute.
 
 ---
 
@@ -176,4 +176,7 @@ The gateway and contract tests have their build commands at the top of each file
 | --- | --- | --- |
 | `/api/v1/leaderboard` | `GET` | Current scores for every contestant, read from Redis. |
 | `/api/v1/leaderboard/stream` | `GET` | The same scores as a Server-Sent Events stream. |
+| `/api/v1/exchange/submissions` | `POST` | Multipart form with `contestant_id` and `file` (a `.zip` of an exchange's source, at most 1 MiB). Queues it for the pipeline; see [`pipeline/README.md`](pipeline/README.md). |
+| `/api/v1/exchange/submissions/{id}` | `GET` | A submission's status, and its results or the reason it failed. |
+| `/api/v1/exchange/leaderboard` | `GET` | Each contestant's latest scored exchange, ranked by p99 order latency. |
 | `/api/v1/submissions/upload` | `POST` | Multipart form with `contestant_id` (letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters) and `file` (a `.zip`). Extracts the zip and starts the orchestrator in the background; see Evaluating a bot for its limits under Compose. |

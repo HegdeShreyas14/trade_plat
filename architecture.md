@@ -30,12 +30,12 @@ The reasons for every choice are in [`DECISIONS.md`](DECISIONS.md), referenced b
                              │  SSE
                              ▼
                     ┌─────────────────┐
-                    │ Scores (Redis)  │   exists; fed by the benchmark runner
+                    │ Scores (Redis)  │   built: records, queue and ranking
                     └────────┬────────┘
                              │
                              ▼
                     ┌─────────────────┐
-                    │ Benchmark Runner│   planned: build, queue, run, score (D-28)
+                    │ Benchmark Runner│   built: build, queue, run, score (pipeline/)
                     └────────┬────────┘
                              │  one submission at a time
                              ▼
@@ -178,25 +178,25 @@ The load is **open loop** (D-25). Orders go out on a fixed schedule whatever the
 
 # Benchmark Runner
 
-**Planned** (D-28).
+**Built**, in `pipeline/` (D-32 to D-36).
 
 ```text
-Upload (size cap, id = hash of contents)
-      ↓
-Build (Docker, no network, static binary)
+Upload (checked: size, files, names; id = hash of contestant + contents)
       ↓
 Queue (Redis, one run at a time)
       ↓
-Start exchange, wait for port 9000
+Build (Docker, no network)
       ↓
-Correctness replay vs reference exchange
+Start exchange (loopback only), wait for port 9000
       ↓
-Load test (loadgen)
+Correctness replay vs reference exchange   (planned, D-29)
       ↓
-Generate Report → Scores
+Load test (loadgen), three times
+      ↓
+Report → status, results and ranking in Redis
 ```
 
-The old flow's equivalent is `infra/orchestrator.py`, which runs contestant *bots* in Minikube.
+The runner is one Python process on the host, which calls the `docker` command line. The old flow's equivalent is `infra/orchestrator.py`, which runs contestant *bots* in Minikube.
 
 ---
 
@@ -233,7 +233,7 @@ Trades (count over the run)
 
 ## Resource Usage
 
-**Planned**. Not measured yet. Docker's own statistics are the obvious source once the runner exists.
+Limited, not measured. Each exchange gets 2 pinned cores and 1 GiB of memory, and is failed if it runs out. Usage is not yet reported or scored.
 
 ```text
 CPU
@@ -269,7 +269,7 @@ Benchmark Failure
 
 # Submission System
 
-**Planned** (D-28).
+**Built** (D-32, D-34).
 
 Input:
 
@@ -289,7 +289,7 @@ Build
 Run Benchmark
 ```
 
-The build accepts a CMake project, a Makefile, or plain `.cpp` files, and produces one static binary that listens on port 9000.
+The build accepts a CMake project, a Makefile, or plain `.cpp` files, and produces one program, `exchange`, that listens on port 9000. Uploads are limited to 1 MiB, 200 files and 10 MiB unpacked. Each contestant may have one submission waiting or running.
 
 ---
 
@@ -312,18 +312,19 @@ Dedicated Container
 with:
 
 ```text
-CPU Limits
-Memory Limits
-No network access during the build
+CPU Limits          2 pinned cores, not shared with the load generator
+Memory Limits       1 GiB, no swap; 64 processes
+No network access   none during the build; only loopback while running
+Read-only root      a small /tmp; unprivileged user; no capabilities
 ```
 
-Packaging: **Built** for the platform's own programs. Each is a static binary in an empty image of about 3 MB (D-27). The runner that starts contestant containers is **Planned**. Kubernetes manifests in `infra/k8s/` are kept for a later move into a cluster (D-08).
+**Built** (D-34, D-35). The load generator runs in a second container that joins the exchange's loopback, so it is the only thing that can reach the exchange. The platform's own programs are static binaries in empty images of about 3 MB (D-27). Submissions run in the image they were built in, so dynamically linked programs work. Kubernetes manifests in `infra/k8s/` are kept in case the run step moves into a cluster (D-08).
 
 ---
 
 # Leaderboard
 
-Exists (React, with live updates over SSE from FastAPI and Redis). It currently shows the bot flow's metrics.
+The React leaderboard exists, with live updates over SSE from FastAPI and Redis, but it currently shows the bot flow's metrics. The exchange ranking is **built** in the API (`/api/v1/exchange/leaderboard`): contestants ranked by the best p99 of three runs of their latest scored submission (D-36).
 
 Displays:
 
@@ -332,7 +333,7 @@ Displays:
 * Latency
 * Correctness Status
 
-To add: submission status (received, building, running, scored, rejected) and the client-side latency figures.
+To add to the React page: the exchange ranking, and submission status (queued, building, running, scored, failed). The API already serves both.
 
 ---
 
@@ -382,14 +383,14 @@ Many concurrent clients
 
 # Final Demo Flow
 
-1. Upload exchange implementation. (*planned*)
-2. Platform builds container. (*planned*)
-3. Benchmark runner launches the load generator. (*load generator built, runner planned*)
-4. Exchange processes thousands of orders. The load generator sustains 200,000 requests a second.
+1. Upload exchange implementation. (*built: API*)
+2. Platform builds container. (*built*)
+3. Benchmark runner launches the load generator. (*built*)
+4. Exchange processes thousands of orders: about 300,000 orders and cancels per run in the pipeline's default workload. The load generator can sustain 200,000 requests a second.
 5. Telemetry records metrics. (*built, in the load generator's report*)
 6. Validator checks correctness. (*checks under load built, replay planned*)
-7. Score generated. (*planned; formula to be decided*)
-8. Leaderboard updates. (*leaderboard exists, new metrics planned*)
+7. Score generated. (*built: the best p99 of three runs*)
+8. Leaderboard updates. (*built in the API; the React page still shows the bot flow*)
 
 ---
 
@@ -430,12 +431,13 @@ Leaderboard:
 
 Benchmark Orchestration:
 
-* Python (planned runner; `infra/orchestrator.py` in the old flow)
+* Python: `pipeline/runner.py`, calling the docker CLI; `infra/orchestrator.py` in the old flow
+* Redis: the submission queue, records and ranking
 
 Build System:
 
 * Make for the platform's C++ (planned: CMake). Each component builds and tests with `make` and `make test`.
-* Contestants: CMake, Make, or plain `.cpp` files (planned)
+* Contestants: CMake, Make, or plain `.cpp` files, built with g++ 13 on Alpine
 
 Testing:
 

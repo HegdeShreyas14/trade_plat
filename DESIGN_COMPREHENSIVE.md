@@ -1394,6 +1394,9 @@ These apply to the new architecture in section 18. Each has a full record in DEC
 - **A single-threaded reference exchange** (D-19). It is deterministic and short, and its book uses a list per price level so fills and cancels are O(1) (D-20).
 - **A C++ load generator** (D-24). Python would add more latency of its own than the reference exchange's whole round trip. It runs **open loop** and measures from the scheduled send time (D-25).
 - **Static binaries in empty images** (D-27): about 3 MB each, with nothing in them but the binary.
+- **A queue in Redis and one runner on the host** that calls the `docker` command line (D-33). The API only queues; the runner builds and measures one submission at a time.
+- **Builds with no network, and exchanges with only a loopback interface** (D-34, D-35). The load generator joins the exchange's loopback, so nothing else can reach the exchange and the exchange can reach nothing.
+- **Score on the fastest of three runs' p99** (D-36). A single run's p99 varied tenfold for the same program; interference only ever adds latency.
 
 ---
 
@@ -1790,41 +1793,42 @@ The direction the platform is moving in. Contestants submit a C++ exchange. The 
 | Protocol contract | `contract/` | C++ header, Python module | Built (D-13 to D-17) |
 | Reference exchange | `reference-exchange/` | C++17 | Built (D-19 to D-23) |
 | Load generator | `loadgen/` | C++17 | Built (D-24 to D-26) |
-| Submission pipeline: intake, build, queue, run | not yet | Python, Docker, Redis | Proposed (D-28) |
+| Submission pipeline: intake, build, queue, run | `pipeline/` | Python, Docker, Redis | Built (D-32 to D-36) |
 | Correctness replay | not yet | to be decided | Proposed (D-29) |
-| Scores, API, leaderboard | `telemetry/`, `leaderboard/` | Python (FastAPI), React | Exist; need new metrics and a status column |
+| Scores, API, leaderboard | `telemetry/`, `leaderboard/` | Python (FastAPI), React | The API serves exchange submissions and their ranking; the React leaderboard still shows the bot flow |
 
 ### Architecture
 
 ```text
-                        ┌──────────────────────── planned (D-28) ────────────────────────┐
- contestant ── upload ──►  intake: size cap,   ──►  build: docker          ──►  queue    │
-                        │  hashed id                --network none,            (Redis),  │
-                        │                           static binary              one run   │
-                        │                                                      at a time │
-                        └──────────────────────────────────────────────────────┬─────────┘
-                                                                               │
-                                                                               ▼
-                                                      ┌──────────────────────────────────┐
-             reference exchange ◄── replay (D-29) ───►│  submission container, port 9000 │
-             (same orders, compare bytes)             └──────────────────────────────────┘
-                                                                               ▲
-                                                 loadgen (built) ──────────────┘
-                                                 open loop, many sessions,
-                                                 checks every reply
-
-             loadgen JSON report + replay verdict ──► scores (Redis) ──► API (SSE) ──► leaderboard
+ contestant ── zip ──► API: checks, id = hash,          ──► Redis: record, source, queue
+                       one unfinished per contestant                   │
+                                                                       │ BLMOVE, one at a time
+                                                                       ▼
+                                                  runner on the host (docker CLI)
+                    ┌──────────────────────────────────┼───────────────────────────────┐
+                    ▼                                  ▼                               ▼
+          build container                  exchange container               loadgen container
+          --network none                   --network none (loopback only)   joins the exchange's
+          CMake, make or g++               pinned cores, 1 GiB, read-only,  loopback; pinned cores;
+          → exchange                       user 10001, no capabilities      3 runs, 127.0.0.1:9000
+                                                       ▲                               │
+          reference exchange ◄── replay (D-29, planned)┘                               │
+                                                                                       ▼
+          status, results, ranking (Redis) ◄──────────────────────────── JSON report ─┘
+                    │
+                    ▼
+          API /api/v1/exchange/... ──► leaderboard (exchange view planned)
 ```
 
 ### One evaluation, end to end
 
-1. **Intake.** The upload is size-capped, and its id is a hash of its contents. *(planned)*
-2. **Build.** The source is compiled inside Docker with no network, into one static binary. *(planned)*
-3. **Queue.** The submission waits in a Redis queue, so only one runs at a time and runs can't interfere. *(planned)*
-4. **Start.** The binary starts in a container, and the platform waits for port 9000. The contract allows 10 seconds. *(planned; `loadgen --connect-timeout` already does the waiting)*
+1. **Intake.** The API checks the zip: size, file count, unpacked size, names, no links, something to build. Its id is a hash of the contestant and the bytes, and each contestant may have one unfinished submission. *(built)*
+2. **Queue.** The submission waits in a Redis list. One runner takes them one at a time, so runs cannot interfere, and requeues any run it was stopped in the middle of. *(built)*
+3. **Build.** CMake, a Makefile, or plain `.cpp` files, compiled inside Docker with no network into a program called `exchange`. *(built)*
+4. **Start.** The program starts in a container with only a loopback interface, pinned cores and fixed limits. The load generator joins that loopback and waits up to 10 seconds for port 9000. *(built)*
 5. **Correctness.** A fixed order sequence is sent over one session to the submission and to the reference exchange, and every reply is compared. *(planned)*
-6. **Load.** On a freshly started instance, `loadgen` runs open loop over many sessions. Exit code 1 means a protocol violation. Its JSON report gives order latency from the scheduled send, cancel latency, throughput and send lag. *(built)*
-7. **Score.** The verdict and the figures are written to Redis and streamed to the leaderboard. *(planned; the scoring formula is still to be decided)*
+6. **Load.** On a freshly started instance, `loadgen` runs open loop over many sessions. Exit code 1 means a protocol violation. Its JSON report gives order latency from the scheduled send, cancel latency, throughput and send lag. This runs three times, each in a fresh container. *(built)*
+7. **Score.** Any failure in any run fails the submission, with a reason and a log. Otherwise the lowest p99 of the three runs is its score, and the contestant's latest scored submission is ranked (D-36). *(built; shown through the API, not yet in the React leaderboard)*
 
 ### Tech stack: then and now
 
@@ -1838,10 +1842,10 @@ The direction the platform is moving in. Contestants submit a C++ exchange. The 
 | Traffic | Python bot fleet and SDK | C++ load generator, seeded workload |
 | Latency measured by | The engine itself (t2 − t1) | The client, from each order's scheduled send |
 | Correctness checked by | Scorer heuristics over the engine's Kafka events | Per-reply checks under load, plus byte-for-byte replay (planned) |
-| Isolation | Minikube pods, NetworkPolicy | Docker containers, network-free builds (planned); `infra/k8s/` later |
-| Packaging | Alpine-based images | Static binaries on empty images, about 3 MB |
-| Build | Generated Dockerfiles per language | Make for platform code; contestants' CMake, Make or plain sources (planned) |
-| Scores and UI | Kafka → scoring engine → Redis → FastAPI SSE → React | Reports → Redis → FastAPI SSE → React |
+| Isolation | Minikube pods, NetworkPolicy | Docker: builds with no network, exchanges with loopback only, pinned cores, memory and process limits, read-only root, no capabilities |
+| Packaging | Alpine-based images | Platform programs: static binaries on empty images, about 3 MB. Submissions: run in the Alpine builder image, so dynamic linking works |
+| Build | Generated Dockerfiles per language | Make for platform code; contestants' CMake, Make or plain sources |
+| Scores and UI | Kafka → scoring engine → Redis → FastAPI SSE → React | Runner → Redis → FastAPI (React view planned) |
 | Tests | pytest; C++ assert programs | The same, plus `make test` per component; each suite checked against planted bugs |
 
 ### Measured performance (loopback, December 2026)
@@ -1856,6 +1860,10 @@ The direction the platform is moving in. Contestants submit a C++ exchange. The 
 | Load generator keeping to schedule | send lag under 11 µs at p99, up to 200,000 requests/s on 4 threads |
 | Image sizes | reference exchange 2.86 MB, load generator 3.26 MB |
 | `docker stop` of the reference exchange | about 0.5 s (handles SIGTERM) |
+| Reference exchange in the pipeline, 20,000 requests/s, one 15 s run | p50 33–36 µs; p99 57–851 µs, depending on interference |
+| Same, score kept from three runs (D-36) | p99 57–66 µs over four evaluations |
+| Time per submission in the pipeline | about 50 s, almost all of it the three runs |
+| Builder image (Alpine, g++ 13, make, CMake) | 399 MB |
 
 ### What goes when the bot flow is retired
 

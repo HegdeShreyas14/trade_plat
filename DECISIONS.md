@@ -25,7 +25,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 | D-05 | Kafka between the engine and the scorer | Superseded by D-25 and D-29 |
 | D-06 | Score on latency the engine reports about itself | Superseded by D-25 |
 | D-07 | Redis, FastAPI and Server-Sent Events for the leaderboard | Accepted |
-| D-08 | Kubernetes (Minikube) sandbox for contestant code | Accepted for the bot flow; D-28 proposes Docker for exchanges |
+| D-08 | Kubernetes (Minikube) sandbox for contestant code | Accepted for the bot flow; exchanges run in plain Docker (D-35) |
 | D-09 | Accept bots in several languages | Superseded by D-12 |
 | D-10 | Python for orchestration and scoring | Accepted, narrowed by D-24 |
 | D-11 | Remove the unused Terraform configuration | Accepted |
@@ -44,11 +44,16 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 | D-24 | The load generator is a new C++ program, not the Python bot fleet | Accepted |
 | D-25 | Open-loop load, latency measured from the scheduled send | Accepted |
 | D-26 | Check replies under load; leave matching correctness to the replay | Accepted |
-| D-27 | Static binaries in empty container images | Accepted |
-| D-28 | Submission pipeline: hashed ids, network-free builds, one run at a time | Proposed |
+| D-27 | Static binaries in empty container images | Accepted for the platform's own programs; see D-34 for submissions |
+| D-28 | Submission pipeline: hashed ids, network-free builds, one run at a time | Accepted; built as D-32 to D-36 |
 | D-29 | Correctness by byte-for-byte replay against the reference exchange | Proposed |
 | D-30 | C++17 and Make for platform code | Accepted |
 | D-31 | eBPF kernel latency probes | Not implemented |
+| D-32 | Intake: checked archives, ids from a hash, one unfinished submission per contestant | Accepted |
+| D-33 | A Redis list as the queue, and one runner on the host driving the docker CLI | Accepted |
+| D-34 | Builds: three build styles, no network, and the same image runs the program | Accepted |
+| D-35 | Running a submission: loopback only, the load generator in the same network namespace, pinned cores | Accepted |
+| D-36 | Scoring: every run must pass, rank by the fastest of three runs' p99, the latest scored submission counts | Accepted |
 
 ---
 
@@ -175,7 +180,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - *The orchestrator can't start from the upload API under Compose.* That container has no Docker CLI and no kubeconfig, so dashboard uploads never get evaluated.
 - *It is heavy.* Kubernetes is a lot to run for one pod at a time on one machine.
 
-**Status.** Accepted for the bot flow. For exchanges, D-28 proposes starting with plain Docker. The manifests in `infra/k8s/` already describe an exchange pod that only the bot fleet can reach, for when the run step moves into a cluster.
+**Status.** Accepted for the bot flow. Exchanges run in plain Docker (D-33, D-35). The manifests in `infra/k8s/` already describe an exchange pod that only the bot fleet can reach, for when the run step moves into a cluster.
 
 ### D-09: Accept bots in several languages
 
@@ -234,7 +239,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
   - trusting the bot's clock;
   - the broken C++ bot template.
 
-**Status.** Accepted. The protocol, reference exchange and load generator are built. The pipeline and the replay are proposed (D-28, D-29).
+**Status.** Accepted. The protocol, reference exchange, load generator and pipeline (D-32 to D-36) are built. The replay is proposed (D-29).
 
 ### D-13: Plain TCP with fixed-size binary messages, frozen in `contract/`
 
@@ -527,7 +532,7 @@ At the end, every trade id must appear in exactly two fills with matching price 
 - It removes the review's remaining pipeline bugs: uploads that can't be evaluated, runs overwriting each other, and unsandboxed builds.
 - Docker's isolation is weaker than a VM's. Builds with no network, non-root users, resource limits and an empty image narrow what a submission can do, but don't guarantee it.
 
-**Status.** Proposed.
+**Status.** Accepted, and built as D-32 to D-36. Two points changed in the building: submissions run in the builder image, not an empty one (D-34), and the queue statuses are queued, building, running, scored and failed.
 
 ### D-29: Correctness by byte-for-byte replay against the reference exchange
 
@@ -564,3 +569,134 @@ At the end, every trade id must appear in exactly two fills with matching price 
 **Consequences.** None yet. With latency now measured from the client (D-25), kernel time is part of what is scored, so splitting it out would be for diagnosis, not scoring.
 
 **Status.** Not implemented.
+
+### D-32: Intake: checked archives, ids from a hash, one unfinished submission per contestant
+
+**Context.** The bot flow's upload endpoint had no size limit. It extracted whatever the zip held, and a contestant's upload replaced their previous one while it was still being evaluated (D-28).
+
+**Decision.**
+- **Checks.** The API checks every upload before storing it, and the runner checks it again before unpacking ([`pipeline/archive.py`](pipeline/archive.py)). Refused:
+  - archives over 1 MiB, with over 200 files, or over 10 MiB unpacked;
+  - names outside letters, digits, `.`, `_` and `-`, which rules out absolute paths and `..`;
+  - symbolic links and encrypted entries;
+  - archives with nothing to build.
+- **Ids.** A submission's id is the first 16 hex digits of SHA-256 over the contestant's name and the archive's bytes.
+- **One at a time.** Each contestant may have one unfinished submission. A Redis `SET NX` on `exchange:active:<contestant>` enforces it, and is cleared when the run ends.
+
+**Alternatives.**
+- Random ids. These would make every re-upload a new run.
+- Python's `extractall` alone. It already drops `..` from names, but it would unpack any number of files and any amount of data.
+- A per-contestant rate limit by time. It is harder to explain than "wait for your last one to finish", and still lets the queue fill.
+
+**Consequences.**
+- **Path escapes and zip bombs.** Both are refused before anything is written. Tests cover each case: `..`, absolute paths, symbolic links, an 11 MiB file of zeros that compresses to a few KiB, too many files, and duplicate names.
+- **Identical uploads.** Uploading the same archive again returns the existing record instead of queueing a second run. A contestant who wants a re-run of a failed submission has to change something. The exception is a run that failed through the platform's fault (stage `platform`), which an identical upload queues again.
+- **Queue fairness.** One contestant cannot fill the queue. Others queue behind at most one submission per contestant.
+- **Upload size is checked late.** The size check runs after the web server has received the upload, so a huge upload still costs bandwidth and temporary disk. A reverse proxy limit would stop it earlier; for a local contest this is accepted.
+
+**Status.** Accepted.
+
+### D-33: A Redis list as the queue, and one runner on the host driving the docker CLI
+
+**Context.** The bot flow started the orchestrator from inside the API's container, which has no Docker and no cluster access, so under Compose nothing was ever evaluated (D-08). Submissions must be measured one at a time, or they compete for CPU (D-28).
+
+**Decision.**
+- **The queue.** The API pushes ids onto a Redis list.
+- **The runner.** A single runner process on the host ([`pipeline/runner.py`](pipeline/runner.py)) takes them one at a time. It does each step by calling the `docker` command line with `subprocess`.
+- **Taking a job.** `BLMOVE` moves the id from the queue to a "running" list in one atomic step. On start, the runner moves anything left in that list back to the front of the queue, and removes any containers carrying its label.
+- **One runner only.** A file lock (`flock`) refuses a second runner.
+- **Storage.** The uploaded zip is stored in Redis next to its record, so the API's container and the runner share no files.
+
+**Alternatives.**
+- Mounting the Docker socket into the API container. That gives the API root on the host.
+- A task framework such as Celery. It is more to learn and run than one list and one loop.
+- The Docker SDK for Python. The CLI calls are the same commands an operator would type, which makes each step easy to check by hand.
+- A shared upload directory. Files written by the API's root user would be awkward for the host user to clean up.
+
+**Consequences.**
+- **Crashes lose nothing.** If the runner dies or is stopped mid-run, the submission is run again on the next start. This was tested by sending SIGTERM during a load test: the containers were removed, and on restart the submission was requeued and scored.
+- **One more process.** The operator starts the runner separately from Compose.
+- **Timeouts.** One bug was found by the end-to-end smoke test. redis-py 8 gives up on any read after 5 seconds unless told otherwise, so the runner's 5-second wait on an empty queue crashed it. The client now sets a 30-second timeout, and a test waits 6 seconds.
+- **Storage limit.** Sources in Redis cost at most 1 MiB each and are never deleted. That is fine for a contest's few hundred submissions, but not without limit.
+
+**Status.** Accepted.
+
+### D-34: Builds: three build styles, no network, and the same image runs the program
+
+**Context.** D-30 left open how contestants build: CMake, a Makefile, or bare `.cpp` files. A build runs contestant code (a Makefile can run anything), so it must be contained like the exchange itself.
+
+**Decision.**
+- **One builder image** ([`pipeline/Dockerfile`](pipeline/Dockerfile)): Alpine 3.19 with g++ 13, make and CMake, and `exchange_protocol.h` on the include path.
+- **The build style** follows what the archive holds:
+  - a `CMakeLists.txt` builds the target `exchange`;
+  - a `Makefile` must produce `./exchange`;
+  - otherwise every `.cpp` and `.cc` file is compiled with `g++ -std=c++20 -O2 -pthread`.
+- **The build container** has no network, runs as the runner's own user, has a read-only root filesystem, 2 GiB of memory, 4 CPUs and 512 processes, and gets 5 minutes.
+- **The program runs in the same image**, not an empty one.
+
+**Alternatives.**
+- Requiring static linking and an empty image, as D-27 does for the platform's own programs. A contestant's CMake or Makefile settings decide the linking, so the platform cannot force it.
+- Allowing the network during the build so dependencies can be downloaded. Then a build could fetch anything at all.
+
+**Consequences.**
+- All three styles build and score the reference exchange in the tests.
+- With no network, a build that tries to download something fails. A test runs `wget` in a Makefile, and the build fails.
+- Files the build writes belong to the runner's user, so they are deleted after each run.
+- The image is 399 MB, against D-27's 3 MB. This doesn't matter, since it is built once per host.
+- A build that runs too long is stopped, and its container removed. Stopping the `docker` client alone would leave the container running; a test checks for that.
+
+**Status.** Accepted. Settles the build question D-30 left open; D-27 still applies to the platform's own programs.
+
+### D-35: Running a submission: loopback only, the load generator in the same network namespace, pinned cores
+
+**Context.** The exchange has to be reachable by the load generator, and by nothing else. Measurements of different submissions have to be comparable.
+
+**Decision.**
+- **The exchange's container** starts with `--network none`, so it has only a loopback interface.
+- **The load generator** runs in a second container started with `--network container:<exchange>`. It joins that loopback and connects to 127.0.0.1:9000.
+- **Pinned cores.** Each gets its own fixed CPU cores (`--cpuset-cpus`, 2 for each by default).
+- **Limits on the exchange:**
+  - 1 GiB of memory with no swap, and 64 processes;
+  - a read-only root filesystem, with a 64 MiB `/tmp`;
+  - no capabilities, `no-new-privileges`, and user 10001.
+- **Waiting for start-up.** The load generator retries its first connection for 10 seconds, which is the wait for the exchange to start.
+- **Diagnosing failure.** After the run, `docker inspect` tells apart an exchange that ran out of memory, one that exited, and one that never listened.
+
+**Alternatives.**
+- A Docker network shared by both containers. The exchange would also reach the internet, or need an `--internal` network to prevent it.
+- Publishing port 9000 to the host. Again, the exchange would need a network with outside access.
+- `--cpus` quotas instead of pinned cores. A quota throttles a busy process in 100 ms slices, which would show up as latency spikes; pinned cores do not.
+
+**Consequences.**
+- **No outside network.** The exchange cannot reach anything outside its loopback. A test exchange starts only if an outbound connection fails, and it does start.
+- **Clear failure reasons.** Each way an exchange can fail gets its own reason, and each has a test: it never listens, it exits at once, it crashes mid-run, it runs out of memory, or it sends wrong replies.
+- **Speed.** Loopback inside a namespace is as fast as the host's. The reference exchange's median order latency is 33–36 µs in the pipeline, against 35–37 µs run directly on the host.
+- **Isolation limits.** Pinning stops the two containers competing with each other. It does not stop the rest of the machine from using those cores. And this is still container isolation: the containers share the host's kernel (D-28).
+
+**Status.** Accepted.
+
+### D-36: Scoring: every run must pass, rank by the fastest of three runs' p99, the latest scored submission counts
+
+**Context.** D-25 measures latency from the client. Something has to turn a run's report into a rank, and the first version ranked on one run's p99.
+
+**Decision.**
+- **Three runs.** The pipeline runs the load test 3 times, each in a fresh container, with the same seeded workload: 20,000 requests/s over 8 connections for 15 s, with 3 s of warmup.
+- **Pass or fail.** A run with any protocol error fails the submission. So does a run in which the exchange crashes, runs out of memory or never accepts a connection.
+- **Ranking.** Otherwise, the submission's score is the lowest p99 order latency of the three runs. Lower ranks higher.
+- **Which submission counts.** A contestant's latest scored submission is the one ranked.
+- **Transparency.** All three p99s are kept in the record (`runs_p99_us`).
+
+**Alternatives.**
+- **One run's p99.** The same program, scored five times, gave p99s of 85, 92, 98, 431 and 851 µs, so a single run's p99 ranks luck.
+- **Median latency.** It is steady (34–36 µs over those runs), but it hides the stalls that matter in an exchange.
+- **Median of three runs.** About two runs in five were slow, so a median of three is still often a slow run.
+- **The best submission instead of the latest.** That rewards resubmitting the same code until a run is lucky.
+
+**Consequences.**
+- **Robust to interference.** Interference from the rest of the machine (other processes on the pinned cores, CPU frequency changes) only adds latency. Keeping the fastest run discards most of it, and a contestant cannot exploit that.
+- **Measured.** Four full evaluations of the reference exchange kept p99s of 57, 61, 63 and 66 µs, while their twelve single runs ranged from 57 to 115 µs. The ranking is steady to within about 15%: two contestants closer than that are, in effect, tied on this machine.
+- **Cost.** Each submission takes about 50 s, almost all of it the three runs.
+- **Not yet in the score.** Throughput (beyond keeping up with the fixed rate), memory use and correctness beyond the load generator's checks. The replay (D-29) will add a pass/fail correctness check before the load test.
+- **Still provisional.** The formula is deliberately simple and is the first thing to revisit once real submissions arrive.
+
+**Status.** Accepted.

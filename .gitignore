@@ -1,31 +1,19 @@
-# C++ build artifacts
-*.o
-*.obj
-*.debug
-*.d
-matching-engine/engine
-matching-engine/engine_*
+# C++ build output
 reference-exchange/build/
 loadgen/build/
 
-# Runtime logs
-*.log
-
-# Python bytecode
+# Python bytecode and caches
 __pycache__/
 *.pyc
-*.pyo
+.pytest_cache/
 
 # Frontend build output and dependencies
 leaderboard/node_modules/
 leaderboard/dist/
-node_modules/
 package-lock.json
 
-# Testing / debug artifacts
-submission_test/
-BUILD_RUN_REPORT.md
-sample_bot.zip
+# Logs
+*.log
 
 # AI tool workspace dirs
 .agents/

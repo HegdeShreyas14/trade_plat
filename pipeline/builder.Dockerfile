@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The image submissions are built in, and then run in. Build from the repository root:
-#   docker build -f pipeline/Dockerfile -t trade-plat/exchange-builder .
+#   docker build -f pipeline/builder.Dockerfile -t trade-plat/exchange-builder .
 #
 # Submissions run in this image too, rather than an empty one, because a CMake or
 # Makefile build may link dynamically and then needs the C++ runtime library.

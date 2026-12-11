@@ -14,7 +14,8 @@ upload (API) ──► checks ──► Redis queue ──► runner (on the hos
 - [`archive.py`](archive.py) checks uploads.
 - [`store.py`](store.py) holds the records, the queue and the leaderboard in Redis.
 - [`runner.py`](runner.py) does the building and measuring by calling the `docker` command line.
-- [`Dockerfile`](Dockerfile) and [`build-exchange.sh`](build-exchange.sh) make the image submissions are built and run in.
+- [`api.py`](api.py) is the HTTP side: it checks and queues uploads, and reports status and the ranking ([`api.Dockerfile`](api.Dockerfile) packages it).
+- [`builder.Dockerfile`](builder.Dockerfile) and [`build-exchange.sh`](build-exchange.sh) make the image submissions are built and run in.
 
 The reasons for each choice are in [`DECISIONS.md`](../DECISIONS.md), D-32 to D-36.
 
@@ -75,13 +76,13 @@ A submission moves `queued` → `building` → `running` → `scored` or `failed
 
 ```bash
 # Submit (202 with the new record; 200 with the old one for an identical upload)
-curl -F contestant_id=alice -F file=@my-exchange.zip http://localhost:8000/api/v1/exchange/submissions
+curl -F contestant_id=alice -F file=@my-exchange.zip http://localhost:8000/api/v1/submissions
 
 # Status, results, or the reason it failed; queue_position while it waits
-curl http://localhost:8000/api/v1/exchange/submissions/<id>
+curl http://localhost:8000/api/v1/submissions/<id>
 
 # Ranking
-curl http://localhost:8000/api/v1/exchange/leaderboard
+curl http://localhost:8000/api/v1/leaderboard
 ```
 
 Refused uploads get a 400 with the reason. The API also answers 413 for an archive over 1 MiB, and 409 while the contestant's previous submission is unfinished.
@@ -92,7 +93,7 @@ The API (in Docker Compose) only queues submissions. The runner builds and runs 
 
 ```bash
 pip install -r pipeline/requirements.txt
-docker compose up -d redis telemetry-api
+docker compose up -d redis api
 python3 -m pipeline.runner --redis redis://localhost:6379/0
 ```
 
@@ -113,7 +114,7 @@ If Redis is published on a port other than 6379 (`REDIS_HOST_PORT` in Compose), 
 ## Tests
 
 ```bash
-pip install -r telemetry/requirements.txt httpx pytest
+pip install -r pipeline/requirements.txt httpx pytest
 pytest pipeline/tests
 ```
 

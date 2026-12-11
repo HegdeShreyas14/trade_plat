@@ -86,7 +86,7 @@ def remove_container(name):
 
 def build_images(s):
     """Builds the builder and load generator images (cached after the first time)."""
-    for tag, dockerfile in ((s.builder_image, "pipeline/Dockerfile"), (s.loadgen_image, "loadgen/Dockerfile")):
+    for tag, dockerfile in ((s.builder_image, "pipeline/builder.Dockerfile"), (s.loadgen_image, "loadgen/Dockerfile")):
         p = docker("build", "-q", "-t", tag, "-f", str(REPO_ROOT / dockerfile), str(REPO_ROOT), timeout=900)
         if p.returncode != 0:
             raise RuntimeError(f"building {tag} failed:\n{p.stderr}")

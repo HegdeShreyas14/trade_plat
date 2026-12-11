@@ -12,12 +12,7 @@ Build a platform capable of:
 
 This is not intended to compete with production exchanges. It is intended to demonstrate strong systems engineering, networking, benchmarking, and infrastructure design.
 
-**Status (December 2026).** The repo first drifted into contestants submitting trading *bots*. It is now being brought back to this design, where contestants submit *exchanges*. Each section below gives its status:
-- **Built**: done and tested.
-- **Planned**: agreed, not built yet.
-- **Old flow**: exists only in the bot-submission flow being retired.
-
-The reasons for every choice are in [`DECISIONS.md`](DECISIONS.md), referenced below as D-NN. The detailed design is in [`DESIGN_COMPREHENSIVE.md`](DESIGN_COMPREHENSIVE.md), section 18.
+**Status (December 2026).** Built end to end: contestants submit an exchange, and the platform builds it, checks it against a reference, measures it and ranks it. Each section notes where its design differs from the plan above, and why. [`DESIGN.md`](DESIGN.md) describes the system in detail, and [`DECISIONS.md`](DECISIONS.md) gives the reason for every choice, cited here as D-NN.
 
 ---
 
@@ -25,28 +20,28 @@ The reasons for every choice are in [`DECISIONS.md`](DECISIONS.md), referenced b
 
 ```text
                     ┌─────────────────┐
-                    │   Leaderboard   │   exists (React); needs the new metrics
+                    │   Leaderboard   │   React page: submit, follow status, standings
                     └────────┬────────┘
-                             │  SSE
+                             │  HTTP, polled (D-39)
                              ▼
                     ┌─────────────────┐
-                    │ Scores (Redis)  │   built: records, queue and ranking
-                    └────────┬────────┘
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │ Benchmark Runner│   built: build, queue, run, score (pipeline/)
+                    │ API + Redis     │   pipeline/api.py: records, queue, ranking
                     └────────┬────────┘
                              │  one submission at a time
                              ▼
+                    ┌─────────────────┐
+                    │ Benchmark Runner│   pipeline/runner.py, on the host: build, check, measure, score
+                    └────────┬────────┘
+                             │
+                             ▼
                     ┌─────────────────┐        ┌────────────────────┐
-                    │   Contestant    │◄──────►│ Correctness replay │  planned (D-29)
-                    │   Exchange      │        │ vs reference       │
+                    │   Contestant    │◄──────►│ Correctness replay │  same orders to the reference
+                    │   Exchange      │        │ (pipeline/replay)  │  exchange, replies compared
                     └────────▲────────┘        └────────────────────┘
                              │  TCP :9000, contract/PROTOCOL.md
                              │
                     ┌────────┴────────┐
-                    │ Load generator  │   built (loadgen/)
+                    │ Load generator  │   loadgen/
                     └─────────────────┘
 ```
 
@@ -56,7 +51,7 @@ Submissions run one at a time, not side by side. Exchanges running together woul
 
 # Exchange Runtime
 
-The exchange is the core component. The platform's own exchange, `reference-exchange/`, is **Built**. It serves as the correctness reference and as starter code (D-19).
+The exchange is the core component. Contestants write it. The platform's own, `reference-exchange/`, is the correctness reference and the starter code (D-19).
 
 ```text
 TCP Gateway (epoll, one thread)
@@ -68,7 +63,7 @@ Matching Engine (same thread)
 Replies to each client: ACK, FILL, CANCELLED, REJECT
 ```
 
-One thread does everything, so the same input always gives the same output (D-19). The old engine in `matching-engine/` (**Old flow**) splits this into a gateway thread, a lock-free queue and a matching thread, and publishes trades to Kafka.
+One thread does everything, so the same input always gives the same output (D-19). Contestants may use threads, queues or anything else; only their replies and timing are judged.
 
 ---
 
@@ -81,7 +76,7 @@ Responsibilities:
 * Route orders to exchange
 * Send each client its replies
 
-Protocol: **Built**. Binary, not text, and frozen in `contract/` (D-13):
+The protocol is binary, not text, and frozen in `contract/` (D-13):
 
 ```text
 header: type (1 byte), version (1), length (2)
@@ -98,12 +93,12 @@ Plain TCP on port 9000. The rules are in `contract/PROTOCOL.md`, and the byte la
 
 Responsibilities:
 
-* Price-time priority (**Built**)
-* Limit orders (**Built**)
-* Partial fills (**Built**)
-* Cancels (**Built**)
-* Trade generation (**Built**): every trade is reported as two FILLs, one to each side, sharing a trade id
-* Market orders: **not in protocol version 1** (D-17). Deferred, so the contract stays small.
+* Price-time priority
+* Limit orders
+* Partial fills
+* Cancels
+* Trade generation: every trade is reported as two FILLs, one to each side, sharing a trade id
+* Market orders: **not in protocol version 1** (D-17). Left out to keep the contract small.
 
 Prices are integer ticks, not floating point (D-14).
 
@@ -111,7 +106,7 @@ Prices are integer ticks, not floating point (D-14).
 
 ## Order Book
 
-**Built**, as specified here (D-20).
+Built as specified here (D-20).
 
 ```text
 Price Level Map
@@ -135,7 +130,7 @@ unordered_map<(Session, OrderId), Iterator>   // keyed per session (D-21)
 Benefits:
 
 * Efficient cancellation: O(1)
-* Efficient fills: O(1). One order sweeping 200,000 resting orders takes 0.06 s, against about a minute in the old engine's vector-based book.
+* Efficient fills: O(1). One order sweeping 200,000 resting orders takes 0.06 s. The original engine's vector-based book, since removed, would have taken about a minute.
 * Realistic exchange behavior
 
 Modifying an order is not in the protocol: cancel it and send a new one.
@@ -146,7 +141,7 @@ Modifying an order is not in the protocol: cancel it and send a new one.
 
 Not kept as a separate store. Every trade reaches both sides as FILL messages carrying a trade id, price and quantity, and the load generator checks that each trade id appears exactly twice, with matching price and quantity on both sides.
 
-Replay and correctness checks work from the input instead: the same order sequence goes to the submission and to the reference exchange, and their outputs are compared (D-29, **Planned**).
+Correctness is checked from the input instead: the same order sequence goes to the submission and to the reference exchange, and their replies are compared (D-37).
 
 ---
 
@@ -156,9 +151,9 @@ Purpose:
 
 Stress-test exchanges.
 
-**Built** as `loadgen/`, a C++ load generator (D-24). The Python bot fleet in `bot-fleet/` is **Old flow**.
+Built as `loadgen/`, a C++ load generator (D-24). A Python bot fleet would add more latency of its own than a fast exchange's whole round trip.
 
-Instead of separate bot types, each session sends a seeded mix that covers the same roles:
+Instead of separate bot types, each connection sends a seeded mix that covers the same roles:
 
 ## Market Maker
 
@@ -178,7 +173,7 @@ The load is **open loop** (D-25). Orders go out on a fixed schedule whatever the
 
 # Benchmark Runner
 
-**Built**, in `pipeline/` (D-32 to D-36).
+Built, in `pipeline/` (D-32 to D-37).
 
 ```text
 Upload (checked: size, files, names; id = hash of contestant + contents)
@@ -189,14 +184,14 @@ Build (Docker, no network)
       ↓
 Start exchange (loopback only), wait for port 9000
       ↓
-Correctness replay vs reference exchange   (planned, D-29)
+Correctness replay vs reference exchange
       ↓
 Load test (loadgen), three times
       ↓
 Report → status, results and ranking in Redis
 ```
 
-The runner is one Python process on the host, which calls the `docker` command line. The old flow's equivalent is `infra/orchestrator.py`, which runs contestant *bots* in Minikube.
+The runner is one Python process on the host, which calls the `docker` command line, so every step is a command that can be run by hand.
 
 ---
 
@@ -206,7 +201,7 @@ Measured by the client, not reported by the exchange (D-25). An exchange written
 
 ## Latency
 
-**Built**. Time from each order's *scheduled* send to its ACK or REJECT:
+Time from each order's *scheduled* send to its ACK or REJECT:
 
 ```text
 p50
@@ -216,24 +211,26 @@ p99.9
 max
 ```
 
-Cancel latency is measured the same way. Reference exchange at 20,000 requests/s: p50 35 µs, p99 68 µs.
+Cancel latency is measured the same way. The reference exchange in the pipeline, at 20,000 requests/s: p50 33–36 µs; p99 57–66 µs, the best of three runs (D-36).
 
 ---
 
 ## Throughput
 
-**Built**. The report gives the request rate achieved, which shows whether the exchange kept up with the target, and the counts of orders, cancels, trades and fills.
+The rate the exchange kept up with, and the counts of orders, cancels, trades and fills.
 
 ```text
 Requests / Second (orders + cancels)
 Trades (count over the run)
 ```
 
+The workload's rate is fixed, so throughput is a pass condition rather than a score: an exchange that cannot keep up shows it as latency.
+
 ---
 
 ## Resource Usage
 
-Limited, not measured. Each exchange gets 2 pinned cores and 1 GiB of memory, and is failed if it runs out. Usage is not yet reported or scored.
+Limited, not measured. Each exchange gets 2 pinned cores and 1 GiB of memory, and fails if it runs out. Usage is not reported or scored.
 
 ```text
 CPU
@@ -246,18 +243,18 @@ Memory
 
 Two layers.
 
-Under load (**Built**, in `loadgen/`, D-26):
+Replay against the reference exchange (D-37), over one connection:
+
+* Price priority
+* Time priority
+* Trade consistency: every reply must match the reference, byte for byte
+
+Under load (in `loadgen/`, D-26), over many connections:
 
 * Every request gets exactly one reply, in order
 * Fills add up and never exceed the order
 * No trade happens outside the order's limit price
 * Each trade id is reported to both sides, with no gaps
-
-Replay against the reference exchange (**Planned**, D-29):
-
-* Price priority
-* Time priority
-* Trade consistency: every reply must match the reference, byte for byte
 
 Any violation:
 
@@ -265,11 +262,13 @@ Any violation:
 Benchmark Failure
 ```
 
+The two are needed together. Reversed time priority passes every check under load, but fails the replay. Faults that need several connections open pass the replay, but fail the load test. A test shows each case.
+
 ---
 
 # Submission System
 
-**Built** (D-32, D-34).
+Built (D-32, D-34).
 
 Input:
 
@@ -318,22 +317,22 @@ No network access   none during the build; only loopback while running
 Read-only root      a small /tmp; unprivileged user; no capabilities
 ```
 
-**Built** (D-34, D-35). The load generator runs in a second container that joins the exchange's loopback, so it is the only thing that can reach the exchange. The platform's own programs are static binaries in empty images of about 3 MB (D-27). Submissions run in the image they were built in, so dynamically linked programs work. Kubernetes manifests in `infra/k8s/` are kept in case the run step moves into a cluster (D-08).
+Built (D-34, D-35). The load generator and the replay run in containers that join the exchange's loopback, so they are the only things that can reach it. The platform's own programs are static binaries in empty images of about 3 MB (D-27). Submissions run in the image they were built in, so dynamically linked programs work.
 
 ---
 
 # Leaderboard
 
-The React leaderboard exists, with live updates over SSE from FastAPI and Redis, but it currently shows the bot flow's metrics. The exchange ranking is **built** in the API (`/api/v1/exchange/leaderboard`): contestants ranked by the best p99 of three runs of their latest scored submission (D-36).
+React page (`leaderboard/`), reading the API every few seconds (D-39).
 
 Displays:
 
 * Rank
-* Throughput
-* Latency
-* Correctness Status
+* Latency: p99 (the score), p50, p99.9, max
+* Trades
+* Correctness Status: only submissions that pass every check are ranked; a failed one shows its stage, reason and log to the contestant
 
-To add to the React page: the exchange ranking, and submission status (queued, building, running, scored, failed). The API already serves both.
+Contestants also submit from the page and follow their submission's status: queued, building, running, scored or failed.
 
 ---
 
@@ -343,7 +342,7 @@ These are implemented only after the system works.
 
 ## Lock-Free Queue
 
-Exists in the old engine (**Old flow**). The reference exchange does without one: a single thread needs no queue between gateway and matching, and stays deterministic (D-19). A contestant may well add one.
+Not used. The reference exchange has a single thread, so it needs no queue between gateway and matching, and it stays deterministic (D-19). The original engine had one; it was removed with the bot flow (D-38). A contestant may well add one.
 
 ```text
 Gateway Thread
@@ -359,7 +358,7 @@ Matching Thread
 
 ## Ring Buffer
 
-Exists in the old engine (**Old flow**): `SPSCQueue` is a fixed-size, power-of-two ring that hands trade events to the Kafka publisher thread.
+Not used. The original engine had one, feeding trade events to Kafka. It was removed with that engine (D-38).
 
 ---
 
@@ -371,7 +370,7 @@ Not built. The reference exchange allocates for each resting order and each new 
 
 ## epoll
 
-**Built**. The reference exchange and the load generator both use epoll. The old engine does too.
+Used. The reference exchange and the load generator both use epoll.
 
 Supports:
 
@@ -383,14 +382,14 @@ Many concurrent clients
 
 # Final Demo Flow
 
-1. Upload exchange implementation. (*built: API*)
-2. Platform builds container. (*built*)
-3. Benchmark runner launches the load generator. (*built*)
-4. Exchange processes thousands of orders: about 300,000 orders and cancels per run in the pipeline's default workload. The load generator can sustain 200,000 requests a second.
-5. Telemetry records metrics. (*built, in the load generator's report*)
-6. Validator checks correctness. (*checks under load built, replay planned*)
-7. Score generated. (*built: the best p99 of three runs*)
-8. Leaderboard updates. (*built in the API; the React page still shows the bot flow*)
+1. Upload exchange implementation: on the leaderboard page, or with `curl`.
+2. Platform builds container: with no network.
+3. Validator checks correctness: 5,000 requests replayed to the submission and the reference exchange, replies compared byte for byte.
+4. Benchmark runner launches the load generator.
+5. Exchange processes thousands of orders: about 300,000 orders and cancels per run, three runs.
+6. Telemetry records metrics: in the load generator's report.
+7. Score generated: the best p99 of the three runs.
+8. Leaderboard updates: within 5 seconds.
 
 ---
 
@@ -400,7 +399,7 @@ What is actually used, against the original plan.
 
 Core Exchange:
 
-* C++17 (planned: C++23). C++17 keeps the shared protocol header compatible with any recent compiler. Contestants may use any standard (D-30).
+* C++17 (planned: C++23). C++17 keeps the shared protocol header compatible with any recent compiler. Contestants may use any standard their compiler supports (D-30).
 
 Networking:
 
@@ -413,17 +412,15 @@ Protocol:
 
 Load Generation:
 
-* C++ (`loadgen/`). Python would add more latency of its own than the reference exchange's whole round trip (D-24).
+* C++ (`loadgen/`)
 
 Containerization:
 
-* Docker, with static binaries on empty images
-* Kubernetes (Minikube): old flow only, for now
+* Docker: static binaries on empty images for the platform's programs; builds and exchanges in limited containers with no outside network
 
 Telemetry:
 
-* Python/FastAPI for the API, and Redis for scores
-* Kafka: old flow only
+* Measured by the load generator; stored in Redis
 
 Leaderboard:
 
@@ -431,7 +428,7 @@ Leaderboard:
 
 Benchmark Orchestration:
 
-* Python: `pipeline/runner.py`, calling the docker CLI; `infra/orchestrator.py` in the old flow
+* Python: `pipeline/runner.py` (calling the docker CLI), `pipeline/api.py` (FastAPI) and `pipeline/replay.py`
 * Redis: the submission queue, records and ranking
 
 Build System:
@@ -441,5 +438,6 @@ Build System:
 
 Testing:
 
-* pytest for Python, and the end-to-end tests that drive the real binaries over TCP
+* pytest for Python, and end-to-end tests that drive the real programs over TCP and in Docker
 * Plain C++ test programs for the order book and the load generator's checks
+* Each suite checked against deliberately planted bugs

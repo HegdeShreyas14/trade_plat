@@ -20,7 +20,7 @@ upload (API) ──► checks ──► Redis queue ──► runner (on the hos
 - [`api.py`](api.py) is the HTTP side: it checks and queues uploads, and reports status and the ranking ([`api.Dockerfile`](api.Dockerfile) packages it).
 - [`builder.Dockerfile`](builder.Dockerfile) and [`build-exchange.sh`](build-exchange.sh) make the image submissions are built and run in.
 
-The reasons for each choice are in [`DECISIONS.md`](../DECISIONS.md), D-29 and D-32 to D-36.
+The reasons for each choice are in [`DECISIONS.md`](../DECISIONS.md), D-29 and D-32 to D-37.
 
 ## For contestants
 

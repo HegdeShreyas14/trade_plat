@@ -6,28 +6,29 @@ Read this before changing one of these choices. Several of them only make sense 
 
 **Status values**
 - *Accepted*: in force.
-- *Superseded*: replaced by the record named, but the code may still exist while the old flow runs.
+- *Superseded*: replaced by the record named.
+- *Retired*: the code it describes has been removed (D-38). It stays in git history.
 - *Proposed*: agreed direction, not built yet.
 - *Not implemented*: recorded once, never built.
 
 **Adding a record:** append it with the next number, and never renumber. When a decision changes, add a new record and mark the old one *Superseded by D-NN* rather than editing it, so the history stays readable.
 
-The platform is midway through a change of direction. Records D-01 to D-11 describe the original platform, where contestants submitted trading bots. D-12 onwards describe the rework, where contestants submit the exchange. Their rationale is taken from DESIGN.md and DESIGN_COMPREHENSIVE.md, and their consequences are what a review of the code found in December 2026.
+Records D-01 to D-11 describe the original platform, where contestants submitted trading bots; that flow has been removed (D-38). D-12 onwards describe the rework, where contestants submit the exchange. Their rationale is taken from the earlier DESIGN.md and DESIGN_COMPREHENSIVE.md (replaced under D-38; both remain in the git history), and their consequences are what a review of the code found in December 2026.
 
 ## Index
 
 | # | Decision | Status |
 |---|---|---|
-| D-01 | C++ for the matching engine | Accepted |
-| D-02 | WebSocket between bots and engine | Superseded by D-13 |
-| D-03 | Gateway thread, lock-free queue, pinned matching thread | Superseded by D-19 for the reference exchange |
-| D-04 | `std::map<double, std::vector<Order>>` order book | Superseded by D-20 |
-| D-05 | Kafka between the engine and the scorer | Superseded by D-25 and D-29 |
-| D-06 | Score on latency the engine reports about itself | Superseded by D-25 |
-| D-07 | Redis, FastAPI and Server-Sent Events for the leaderboard | Accepted |
-| D-08 | Kubernetes (Minikube) sandbox for contestant code | Accepted for the bot flow; exchanges run in plain Docker (D-35) |
-| D-09 | Accept bots in several languages | Superseded by D-12 |
-| D-10 | Python for orchestration and scoring | Accepted, narrowed by D-24 |
+| D-01 | C++ for the matching engine | Retired with the old engine (D-38); C++ carries on in D-19 and D-24 |
+| D-02 | WebSocket between bots and engine | Superseded by D-13; retired |
+| D-03 | Gateway thread, lock-free queue, pinned matching thread | Superseded by D-19; retired |
+| D-04 | `std::map<double, std::vector<Order>>` order book | Superseded by D-20; retired |
+| D-05 | Kafka between the engine and the scorer | Superseded by D-25 and D-29; retired |
+| D-06 | Score on latency the engine reports about itself | Superseded by D-25; retired |
+| D-07 | Redis, FastAPI and Server-Sent Events for the leaderboard | Redis and FastAPI accepted; the stream superseded by D-39 |
+| D-08 | Kubernetes (Minikube) sandbox for contestant code | Superseded by D-33 and D-35; retired |
+| D-09 | Accept bots in several languages | Superseded by D-12; retired |
+| D-10 | Python for orchestration and scoring | Accepted, narrowed by D-24; the pipeline is Python (D-33) |
 | D-11 | Remove the unused Terraform configuration | Accepted |
 | D-12 | Contestants submit the exchange, not a bot | Accepted |
 | D-13 | Plain TCP with fixed-size binary messages, frozen in `contract/` | Accepted |
@@ -35,7 +36,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 | D-15 | The ACK carries the quantity left after matching | Accepted |
 | D-16 | One fixed order of replies, so a single session has one correct output | Accepted |
 | D-17 | Limit orders only; orders outlive their session; self-trades allowed | Accepted |
-| D-18 | Build the new parts alongside the old flow, retire it at the end | Accepted |
+| D-18 | Build the new parts alongside the old flow, retire it at the end | Done (D-38) |
 | D-19 | The reference exchange is a new single-threaded program | Accepted |
 | D-20 | Order book: sorted price map, list per level, index into the lists | Accepted |
 | D-21 | Session ids from a counter, order ids per session | Accepted |
@@ -46,7 +47,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 | D-26 | Check replies under load; leave matching correctness to the replay | Accepted |
 | D-27 | Static binaries in empty container images | Accepted for the platform's own programs; see D-34 for submissions |
 | D-28 | Submission pipeline: hashed ids, network-free builds, one run at a time | Accepted; built as D-32 to D-36 |
-| D-29 | Correctness by byte-for-byte replay against the reference exchange | Proposed |
+| D-29 | Correctness by byte-for-byte replay against the reference exchange | Accepted; built as D-37 |
 | D-30 | C++17 and Make for platform code | Accepted |
 | D-31 | eBPF kernel latency probes | Not implemented |
 | D-32 | Intake: checked archives, ids from a hash, one unfinished submission per contestant | Accepted |
@@ -54,6 +55,9 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 | D-34 | Builds: three build styles, no network, and the same image runs the program | Accepted |
 | D-35 | Running a submission: loopback only, the load generator in the same network namespace, pinned cores | Accepted |
 | D-36 | Scoring: every run must pass, rank by the fastest of three runs' p99, the latest scored submission counts | Accepted |
+| D-37 | The correctness replay: a sentinel cancel, a Python client in a stock container, run before the load test | Accepted |
+| D-38 | Retire the bot flow, and keep all Python in one pipeline package | Accepted |
+| D-39 | The leaderboard page polls the API instead of following a stream | Accepted |
 
 ---
 
@@ -69,7 +73,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 
 **Consequences.** It still holds: the reference exchange (D-19) and the load generator (D-24) are C++ too, and share one protocol header (`contract/exchange_protocol.h`). The cost is memory-safety bugs. The review found a NaN price that was undefined behaviour as a `std::map` key, and quantities that wrapped negative when stored in an `int`. Both are fixed: the gateway now rejects such orders.
 
-**Status.** Accepted.
+**Status.** Retired with the old engine (D-38). The choice of C++ carries on in the reference exchange (D-19) and the load generator (D-24).
 
 ### D-02: WebSocket between bots and engine
 
@@ -84,7 +88,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - That parser buffered handshake bytes without limit, so a client that never finished its headers could grow the gateway's memory forever. Since fixed with an 8 KiB cap.
 - Orders flow one way only: the engine never replies, so clients can't learn whether an order was accepted or filled.
 
-**Status.** Superseded by D-13. It stays in the old engine until the bot flow is retired.
+**Status.** Superseded by D-13, and retired with the old engine (D-38).
 
 ### D-03: Gateway thread, lock-free queue, pinned matching thread
 
@@ -100,7 +104,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - Adding replies would need a second queue back to the gateway and another thread handoff per order, plus decisions about ordering across those threads.
 - The fixed core numbers assume the machine has cores 1 to 3 free. In Kubernetes that needs the CPU Manager's static policy (see `infra/README.md`).
 
-**Status.** Superseded by D-19 for the reference exchange. The old engine keeps this design until it is retired.
+**Status.** Superseded by D-19, and retired with the old engine (D-38).
 
 ### D-04: `std::map<double, std::vector<Order>>` order book
 
@@ -114,7 +118,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - *Unsafe prices.* A `double` key allows NaN, which breaks the map's ordering (undefined behaviour), and makes two correct engines disagree in the last bit, which rules out exact comparison.
 - *Unreachable cancels.* The cancel function was implemented but unreachable: the wire format has no cancel message.
 
-**Status.** Superseded by D-20.
+**Status.** Superseded by D-20, and retired with the old engine (D-38).
 
 ### D-05: Kafka between the engine and the scorer
 
@@ -134,7 +138,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - Kafka and Zookeeper account for most of the Compose stack's startup time.
 - This only worked while the platform wrote the engine. Once the engine is the contestant's, its own event stream is evidence from the party being judged.
 
-**Status.** Superseded by D-25 (measure from the client) and D-29 (check correctness by replay). It stays for the bot flow until that is retired.
+**Status.** Superseded by D-25 (measure from the client) and D-29 (check correctness by replay). Retired (D-38).
 
 ### D-06: Score on latency the engine reports about itself
 
@@ -147,7 +151,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - *Blind spots.* It leaves out time spent in the kernel and in the client, and an engine that stalls before stamping t1 looks fast.
 - *Untrustworthy for contestants.* Once the engine is contestant code, it can write any timestamps it likes.
 
-**Status.** Superseded by D-25.
+**Status.** Superseded by D-25. Retired (D-38).
 
 ### D-07: Redis, FastAPI and Server-Sent Events for the leaderboard
 
@@ -162,7 +166,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 
 **Consequences.** It is simple and works. Scores are in memory only and disappear when Redis restarts. The leaderboard shows bot-flow metrics, and will need new columns (submission status, client-side latency, throughput) once exchanges are scored.
 
-**Status.** Accepted.
+**Status.** Redis and FastAPI remain, now for exchange submissions. The scorer and the event stream are gone: the page polls the API (D-39).
 
 ### D-08: Kubernetes (Minikube) sandbox for contestant code
 
@@ -180,7 +184,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - *The orchestrator can't start from the upload API under Compose.* That container has no Docker CLI and no kubeconfig, so dashboard uploads never get evaluated.
 - *It is heavy.* Kubernetes is a lot to run for one pod at a time on one machine.
 
-**Status.** Accepted for the bot flow. Exchanges run in plain Docker (D-33, D-35). The manifests in `infra/k8s/` already describe an exchange pod that only the bot fleet can reach, for when the run step moves into a cluster.
+**Status.** Superseded by D-33 and D-35, which run exchanges in plain Docker. Retired with `infra/` (D-38).
 
 ### D-09: Accept bots in several languages
 
@@ -193,7 +197,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - The Go and Rust templates were never tested.
 - The C++ template always fails: one of its two `COPY` steps names a path that does not exist.
 
-**Status.** Superseded by D-12. Submissions become C++ exchanges, built one way.
+**Status.** Superseded by D-12. Submissions are C++ exchanges (D-34). Retired (D-38).
 
 ### D-10: Python for orchestration and scoring
 
@@ -203,7 +207,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 
 **Consequences.** It was quick to build and is easy to test (pytest, with fakes for the Kubernetes API). It is not suitable for anything that measures latency at the microsecond level, which is why D-24 moved load generation to C++. Python remains the right choice for the pipeline (D-28) and for test harnesses: `contract/protocol.py` drives every end-to-end test.
 
-**Status.** Accepted, narrowed by D-24.
+**Status.** Accepted, narrowed by D-24. The orchestrator and scorer it covered are retired (D-38); the pipeline that replaced them is Python too (D-33).
 
 ### D-11: Remove the unused Terraform configuration
 
@@ -239,7 +243,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
   - trusting the bot's clock;
   - the broken C++ bot template.
 
-**Status.** Accepted. The protocol, reference exchange, load generator and pipeline (D-32 to D-36) are built. The replay is proposed (D-29).
+**Status.** Accepted, and complete: the protocol, reference exchange, load generator, pipeline (D-32 to D-36) and replay (D-37) are built, and the bot flow is retired (D-38).
 
 ### D-13: Plain TCP with fixed-size binary messages, frozen in `contract/`
 
@@ -348,7 +352,7 @@ The platform is midway through a change of direction. Records D-01 to D-11 descr
 - The docs have to say which flow each part belongs to: DESIGN.md §15, the README's "Where this is heading", and the status column above.
 - Bugs that live only in the old flow are left unfixed on purpose.
 
-**Status.** Accepted.
+**Status.** Done. The old flow ran until the pipeline (D-32 to D-36) and the replay (D-37) were working, and was then removed (D-38).
 
 ### D-19: The reference exchange is a new single-threaded program
 
@@ -545,7 +549,7 @@ At the end, every trade id must appear in exactly two fills with matching price 
 - The sequence must be chosen to exercise each rule: crossing at several levels, partial fills, cancels from the middle of a level, every reject reason.
 - Behaviour only reachable with several sessions, such as fills to a closed session, is not covered.
 
-**Status.** Proposed.
+**Status.** Accepted, and built as D-37.
 
 ### D-30: C++17 and Make for platform code
 
@@ -698,5 +702,83 @@ At the end, every trade id must appear in exactly two fills with matching price 
 - **Cost.** Each submission takes about 50 s, almost all of it the three runs.
 - **Not yet in the score.** Throughput (beyond keeping up with the fixed rate), memory use and correctness beyond the load generator's checks. The replay (D-29) will add a pass/fail correctness check before the load test.
 - **Still provisional.** The formula is deliberately simple and is the first thing to revisit once real submissions arrive.
+
+**Status.** Accepted.
+
+### D-37: The correctness replay: a sentinel cancel, a Python client in a stock container, run before the load test
+
+**Context.** D-29 decided to compare a submission's replies with the reference exchange's over one session. Building it raised four questions: what sequence to send, how to know every reply has arrived, where the client runs, and how to report a difference usefully.
+
+**Decision.**
+- **The sequence** ([`pipeline/replay.py`](pipeline/replay.py)) is 5,000 requests from a seeded random generator:
+  - prices within ±5 ticks of one mid price, so orders queue at the same price, sweep several levels and fill in part;
+  - about one large order in ten new ones;
+  - cancels of live, filled and never-used ids;
+  - reused ids (duplicates while the first order rests);
+  - orders invalid in every way PROTOCOL.md lists.
+- **The end** is marked by a sentinel: a CANCEL for an id the sequence never uses. Replies come in order, so once its REJECT arrives, every earlier request has been answered. A 5-second silence, a closed connection or malformed bytes also end the replay, and the comparison then shows what is missing.
+- **The client** is Python, using `contract/protocol.py`. It runs in a stock `python:3.12-slim` container that joins the exchange's loopback, as the load generator does (D-35). It sends from one thread while reading in another, so an exchange that only reads while its replies are being read cannot deadlock it.
+- **The comparison.** The reference exchange is started fresh and replayed first, then the submission, also fresh. The reply bytes are compared on the host. A difference is reported as the first reply that differs, what the reference sent, and which request it answers.
+- **The order of checks.** The replay runs before the load test, so a fast but wrong exchange fails in about a second, without spending three load runs.
+
+**Alternatives.**
+- **A fixed, hand-written sequence.** It is easier to reason about, but covers far less. The seeded generator gives the same sequence every time anyway.
+- **Waiting for silence to know the replay is over.** It is slower, and a slow exchange would be cut short.
+- **Expected replies checked into the repository.** They would have to be regenerated whenever the sequence changes. Running the reference each time keeps one source of truth.
+- **Writing the client in C++, inside the load generator.** It would duplicate the protocol code that `protocol.py` already has, tested.
+
+**Consequences.**
+- **Caught by the replay alone.** Reversed time priority (newest first at a price level) passes the load generator's checks but fails the replay. A test shows both. So do dropped fills, exits, crashes and out-of-memory kills, now reported at the `correctness` stage.
+- **Speed.** Replaying 5,000 requests to two reference exchanges on the host and comparing the replies took 0.11 s. In the pipeline, starting the containers takes longer than the replay itself.
+- **Fresh exchanges only.** Resting orders outlive their session, so a second replay against the same process meets a different book. The pipeline always starts fresh containers, and the README tells contestants to restart before comparing locally.
+- **Contestants can run it themselves** with `python3 -m pipeline.replay --port 9000 --against 9001`.
+- **Not covered.** Behaviour that needs several sessions, such as orders outliving a closed session, is not compared. Under load it is checked for consistency only (D-26).
+
+**Status.** Accepted.
+
+### D-38: Retire the bot flow, and keep all Python in one pipeline package
+
+**Context.** With exchange submissions built, scored, checked and shown, the bot-submission flow was unused code:
+- the old engine (`matching-engine/`);
+- the bots (`bot-fleet/`, `sample_bot/`);
+- the Minikube orchestrator and its manifests (`infra/`);
+- the Kafka scorer (`telemetry/scoring_engine.py`);
+- the old engine's benchmark (`bench/`, `results/`).
+
+It still had to be kept working, and its documentation filled most of the design documents. D-18 had planned to remove it at this point.
+
+**Decision.**
+- **Delete all of it.** Compose keeps Redis, the API and the page, and drops ZooKeeper, Kafka, the engine and the scorer.
+- **Move the API into the pipeline.** All that was left of `telemetry/` was the API, which moves to `pipeline/api.py`. That puts it beside the store and the runner it shares records with, in one Python package with one requirements file.
+- **Shorter routes.** There is now one kind of submission, so the routes lose their `exchange` prefix: `/api/v1/submissions` and `/api/v1/leaderboard`.
+
+**Alternatives.**
+- **Keep the old flow as a second contest mode.** It measured latencies the engine reported about itself (D-06), and its sandbox had known holes (D-08). Keeping it means maintaining both.
+- **Keep `infra/k8s/` for a later move into a cluster.** The manifests described a pod reachable from the bot fleet, which no longer exists. A move into a cluster would start from D-35's container settings instead.
+
+**Consequences.**
+- **Size.** The repository loses about 40 files, and Compose loses four services, including Kafka and ZooKeeper, the two largest images it pulled.
+- **What the platform is.** It is now: the contract, the reference exchange, the load generator, the pipeline and the page.
+- **The old work is not lost.** The old engine's lock-free queues and Kafka offloader remain in git history, for reference.
+- **Docs.** DESIGN.md and DESIGN_COMPREHENSIVE.md mostly described the retired flow. They are replaced by one design document for the current system, with the reasons kept here.
+
+**Status.** Accepted.
+
+### D-39: The leaderboard page polls the API instead of following a stream
+
+**Context.** The old page followed a Server-Sent Events stream fed by the Kafka scorer (D-07). That suited a score that changed every second. An exchange's ranking changes when a submission finishes, which takes about a minute.
+
+**Decision.**
+- The page fetches `GET /api/v1/leaderboard` every 5 seconds.
+- After an upload, it fetches the submission's status every 2 seconds until it is scored or has failed.
+- The submission id is kept in the browser's `localStorage`, so a reload keeps following it.
+- The charts of the old metrics are dropped, and with them the `recharts` dependency.
+
+**Alternatives.** Keeping the stream. It needs a publisher, a subscription per open page and reconnection handling, to save a few seconds' delay on an event that happens once a minute.
+
+**Consequences.**
+- **Simpler API.** It has three plain endpoints and no long-lived connections.
+- **Delay.** A new ranking appears within 5 seconds.
+- **One bug avoided.** The polling hook keeps its load function in a React ref. Listing the function as an effect dependency would restart the timer, and fetch again, on every render.
 
 **Status.** Accepted.

@@ -1,23 +1,26 @@
 # Submission pipeline
 
-Takes a contestant's exchange as source code, builds it, measures it with the load generator, and ranks it. Submissions are handled one at a time:
+Takes a contestant's exchange as source code, builds it, checks it against the reference exchange, measures it with the load generator, and ranks it. Submissions are handled one at a time:
 
 ```text
 upload (API) ──► checks ──► Redis queue ──► runner (on the host)
                                               │
-                                              ├─ build: docker run, no network ─► exchange program
-                                              ├─ run:   exchange in a container with loopback only
-                                              │         loadgen joins its loopback and drives port 9000
-                                              └─ score: status + results in Redis, ranked by p99 latency
+                                              ├─ build:       docker run, no network ─► exchange program
+                                              ├─ correctness: the same 5,000 requests to the reference exchange and to
+                                              │               the submission, over one session; replies compared byte for byte
+                                              ├─ load:        exchange in a container with loopback only; loadgen joins
+                                              │               its loopback and drives port 9000; three runs
+                                              └─ score:       status + results in Redis, ranked by p99 latency
 ```
 
 - [`archive.py`](archive.py) checks uploads.
 - [`store.py`](store.py) holds the records, the queue and the leaderboard in Redis.
-- [`runner.py`](runner.py) does the building and measuring by calling the `docker` command line.
+- [`runner.py`](runner.py) does the building, checking and measuring by calling the `docker` command line.
+- [`replay.py`](replay.py) is the correctness replay. It needs only the standard library and [`contract/protocol.py`](../contract/protocol.py), so it runs in a plain Python container.
 - [`api.py`](api.py) is the HTTP side: it checks and queues uploads, and reports status and the ranking ([`api.Dockerfile`](api.Dockerfile) packages it).
 - [`builder.Dockerfile`](builder.Dockerfile) and [`build-exchange.sh`](build-exchange.sh) make the image submissions are built and run in.
 
-The reasons for each choice are in [`DECISIONS.md`](../DECISIONS.md), D-32 to D-36.
+The reasons for each choice are in [`DECISIONS.md`](../DECISIONS.md), D-29 and D-32 to D-36.
 
 ## For contestants
 
@@ -50,13 +53,24 @@ Your program is started with no arguments and must accept connections on TCP por
 - 2 CPU cores of its own, 1 GiB of memory with no swap, and at most 64 processes or threads;
 - no network apart from loopback, a read-only filesystem apart from `/tmp` (64 MiB), an unprivileged user and no Linux capabilities.
 
-It must accept a connection within 10 seconds of starting. The load generator then sends the same seeded workload to every submission: 20,000 orders and cancels a second over 8 connections for 15 seconds, of which the first 3 are warmup. See [`loadgen/README.md`](../loadgen/README.md) for what it sends and checks.
+It must accept a connection within 10 seconds of starting. Then it is started afresh for each of two checks:
 
-This happens **three times**, each time in a fresh container. A submission takes about a minute in all.
+1. **Correctness.** One connection sends a fixed sequence of 5,000 orders and cancels. Prices sit within a few ticks of each other, so orders queue at the same price, sweep several levels and fill in part; there are cancels of resting, filled and unknown orders, and invalid orders of every kind. Over one session the protocol allows exactly one correct reply stream, so your replies must match the reference exchange's byte for byte. If they don't, the log shows the first reply that differs, what was expected, and the request it answers.
+2. **Load.** The load generator sends the same seeded workload to every submission: 20,000 orders and cancels a second over 8 connections for 15 seconds, of which the first 3 are warmup. See [`loadgen/README.md`](../loadgen/README.md) for what it sends and checks. This happens **three times**, each time in a fresh container.
+
+A submission takes about a minute in all.
+
+To run the correctness check yourself, start your exchange and the reference exchange (`make -C reference-exchange`, then `reference-exchange/build/reference-exchange --port 9001`) and, from the repository root:
+
+```bash
+python3 -m pipeline.replay --port 9000 --against 9001
+```
+
+Restart both before each comparison: resting orders outlive their session, so a second replay meets a different book.
 
 ### Scoring
 
-- A submission **fails** if, in any of the three runs, a reply breaks the protocol. Every check is in the load generator.
+- A submission **fails** if its replies to the correctness sequence differ from the reference exchange's, or if, in any of the three load runs, a reply breaks the protocol.
 - It also fails if the exchange exits, runs out of memory, or never accepts a connection.
 - A submission that passes is **scored** by its p99 order latency, measured from when each order was scheduled to be sent until its acknowledgement. Lower is better.
 - Of the three runs, the one with the lowest p99 counts, and all three are shown (`runs_p99_us`). Interference from the rest of the machine only ever adds latency, so the fastest run is the fairest measure of your program. A single run's p99 varied tenfold between runs of the same program.
@@ -68,9 +82,9 @@ This happens **three times**, each time in a fresh container. A submission takes
 
 A submission moves `queued` → `building` → `running` → `scored` or `failed`. A failed one has:
 
-- `stage`: `build`, `run` or `platform`, the last meaning the platform's fault rather than yours;
+- `stage`: `build`, `correctness`, `load` or `platform`, the last meaning the platform's fault rather than yours;
 - `reason`: one line;
-- `log`: the last part of the compiler output, your program's output, or examples of wrong replies.
+- `log`: the last part of the compiler output, your program's output, the first reply that differs from the reference, or examples of wrong replies under load.
 
 ## Using the API
 
@@ -99,7 +113,7 @@ python3 -m pipeline.runner --redis redis://localhost:6379/0
 
 On start, the runner:
 
-1. builds its two images, which takes a minute the first time;
+1. builds its images (builder, load generator, reference exchange) and fetches `python:3.12-slim` for the replay, which takes a few minutes the first time;
 2. removes any containers a previous runner left behind;
 3. puts a submission that was mid-run when a runner stopped back at the front of the queue.
 
@@ -120,16 +134,20 @@ pytest pipeline/tests
 
 The archive, queue and API tests use a private `redis-server`. They are skipped if it is not installed.
 
-`test_runner.py` does real builds and runs in Docker, one for each way a submission can pass or fail, and takes about a minute. It is skipped when Docker is not available. It checks that:
+`test_replay.py` runs the replay against reference exchanges built on this machine: two fresh ones give identical bytes, every reject reason occurs, and differences are described.
+
+`test_runner.py` does real builds and runs in Docker, one for each way a submission can pass or fail, and takes about two minutes. It is skipped when Docker is not available. It checks that:
 
 - all three build styles work;
 - compile errors and slow builds are reported;
 - neither the build nor the exchange can reach the network;
-- an exchange that crashes, never listens, exits at once, uses too much memory or sends wrong replies fails with the right reason, and leaves no containers behind.
+- an exchange that crashes, never listens, exits at once, uses too much memory or sends wrong replies fails at the right stage with the right reason, and leaves no containers behind;
+- reversed time priority, which the load generator's checks cannot see, is caught by the replay;
+- faults that only appear with several connections open are caught by the load test.
 
 ## Limits
 
 - **Isolation is Docker's, not a virtual machine's.** No network, no capabilities, an unprivileged user, a read-only filesystem and resource limits narrow what a submission can do, but they share the host's kernel. This suits a contest among known participants, not arbitrary code from the internet.
 - **Upload size.** The API refuses archives over 1 MiB, but the web server receives a larger body before the check runs. A reverse proxy limit would stop it earlier.
 - **Storage.** Uploads are kept in Redis (at most 1 MiB each) so the API and the runner share no files. Nothing is deleted automatically.
-- **Correctness.** It is checked by the load generator's per-reply checks only. The replay against the reference exchange (D-29) is the next step, and will run between the build and the load test.
+- **Correctness covers one session exactly, and many sessions by consistency only.** The replay pins down every rule over a single connection. With several connections the correct output is not unique, so the load test checks each reply for consistency (D-26) instead of against an answer. Behaviour only reachable with several sessions, such as orders outliving a closed session, is not compared with the reference.

@@ -1,4 +1,4 @@
-"""Runs queued exchange submissions one at a time: build, start, load test, score.
+"""Runs queued exchange submissions one at a time: build, check, load test, score.
 
 It starts containers with the docker CLI, so it runs on the host, next to Docker:
     python3 -m pipeline.runner --redis redis://localhost:6379/0
@@ -19,7 +19,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from pipeline import archive, store
+from pipeline import archive, replay, store
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LABEL = "trade-plat.pipeline"   # on every container the runner starts, for cleanup
@@ -30,6 +30,8 @@ LOG_LIMIT = 4000                # characters of build or exchange output kept in
 class Settings:
     builder_image: str = "trade-plat/exchange-builder"
     loadgen_image: str = "trade-plat/loadgen"
+    reference_image: str = "trade-plat/reference-exchange"
+    replay_image: str = "python:3.12-slim"   # runs pipeline/replay.py, which needs only the standard library
     build_timeout: float = 300       # seconds
     build_memory: str = "2g"
     build_cpus: str = "4"
@@ -39,6 +41,10 @@ class Settings:
     exchange_cpus: str = "2,3"
     loadgen_cpus: str = "4,5"
     start_timeout: float = 10        # seconds for the exchange to accept a connection
+    # The correctness replay: one fixed sequence over one session, compared
+    # byte for byte with the reference exchange's replies.
+    replay_seed: int = 1
+    replay_count: int = 5000
     # The workload. The seed is fixed, so every submission gets the same orders.
     rate: float = 20000              # requests per second
     sessions: int = 8
@@ -56,7 +62,7 @@ class Settings:
 @dataclasses.dataclass
 class Outcome:
     status: str                      # store.SCORED or store.FAILED
-    stage: str = ""                  # where it failed: build, run or platform
+    stage: str = ""                  # where it failed: build, correctness, load or platform
     reason: str = ""
     log: str = ""
     results: dict = dataclasses.field(default_factory=dict)
@@ -76,8 +82,9 @@ def tail(text):
     return text if len(text) <= LOG_LIMIT else "...\n" + text[-LOG_LIMIT:]
 
 
-def docker(*args, timeout=60):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+def docker(*args, timeout=60, binary=False):
+    """Runs one docker command. Output is text, or bytes with binary=True."""
+    return subprocess.run(["docker", *args], capture_output=True, text=not binary, timeout=timeout)
 
 
 def remove_container(name):
@@ -85,11 +92,17 @@ def remove_container(name):
 
 
 def build_images(s):
-    """Builds the builder and load generator images (cached after the first time)."""
-    for tag, dockerfile in ((s.builder_image, "pipeline/builder.Dockerfile"), (s.loadgen_image, "loadgen/Dockerfile")):
+    """Builds the platform's images (cached after the first time) and fetches the Python one."""
+    for tag, dockerfile in ((s.builder_image, "pipeline/builder.Dockerfile"),
+                            (s.loadgen_image, "loadgen/Dockerfile"),
+                            (s.reference_image, "reference-exchange/Dockerfile")):
         p = docker("build", "-q", "-t", tag, "-f", str(REPO_ROOT / dockerfile), str(REPO_ROOT), timeout=900)
         if p.returncode != 0:
             raise RuntimeError(f"building {tag} failed:\n{p.stderr}")
+    if docker("image", "inspect", s.replay_image).returncode != 0:
+        p = docker("pull", s.replay_image, timeout=900)
+        if p.returncode != 0:
+            raise RuntimeError(f"pulling {s.replay_image} failed:\n{p.stderr}")
 
 
 def build(work, sid, s):
@@ -126,26 +139,119 @@ def container_state(name):
     return json.loads(p.stdout) if p.returncode == 0 else {}
 
 
-def run(work, sid, s):
-    """Starts the built exchange, load tests it, and turns the report into an Outcome."""
+def start_exchange(name, s, image, command=(), volume=None):
+    """Starts an exchange in a container that has only a loopback interface. Returns docker's result."""
+    args = [
+        "run", "-d", "--name", name, "--label", LABEL,
+        "--network", "none",                          # loopback only: no internet, no other containers
+        "--cpuset-cpus", s.exchange_cpus,
+        "--memory", s.exchange_memory, "--memory-swap", s.exchange_memory,
+        "--pids-limit", "64",
+        "--read-only", "--tmpfs", "/tmp:size=64m",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--user", "10001:10001",
+    ]
+    if volume:
+        args += ["-v", volume]
+    return docker(*args, image, *command)
+
+
+def start_submission(name, work, s):
+    p = start_exchange(name, s, s.builder_image, ["/submission/exchange"], f"{work / 'out'}:/submission:ro")
+    # For example a build that produced something that is not a program.
+    return None if p.returncode == 0 else p.stderr
+
+
+def stopped(name, s, stage, connected):
+    """An Outcome if the exchange has died (run out of memory, exited), otherwise None.
+
+    connected says whether the client got as far as connecting, which tells
+    "exited before accepting connections" from "exited while being tested".
+    """
+    state = container_state(name)
+    log = docker("logs", "--tail", "40", name).stdout
+    if state.get("OOMKilled"):
+        return failed(stage, f"the exchange used more than {s.exchange_memory} of memory and was killed", log)
+    if not state.get("Running"):
+        when = "while being tested" if connected else "before accepting connections"
+        return failed(stage, f"the exchange exited with code {state.get('ExitCode')} {when}", log)
+    return None
+
+
+def never_listened(name, s, stage):
+    log = docker("logs", "--tail", "40", name).stdout
+    return failed(stage, f"nothing accepted connections on port 9000 within {s.start_timeout:g} s", log)
+
+
+def run_replay(exchange, s):
+    """Runs pipeline/replay.py against a started exchange, from inside its loopback."""
+    return docker(
+        "run", "--rm", "--name", f"{exchange}-replay", "--label", LABEL,
+        "--network", f"container:{exchange}",
+        "--user", "10001:10001", "--read-only", "-e", "PYTHONDONTWRITEBYTECODE=1",
+        "-v", f"{REPO_ROOT / 'contract'}:/platform/contract:ro",
+        "-v", f"{REPO_ROOT / 'pipeline'}:/platform/pipeline:ro",
+        "-w", "/platform", s.replay_image,
+        "python3", "-m", "pipeline.replay", "--port", "9000",
+        "--seed", str(s.replay_seed), "--count", str(s.replay_count),
+        "--connect-timeout", str(s.start_timeout),
+        timeout=s.start_timeout + 120, binary=True,
+    )
+
+
+def check_correctness(work, sid, s):
+    """Replays one fixed sequence to the reference exchange and to the submission, and compares.
+
+    Returns an Outcome only on failure.
+    """
+    reference = f"tp-reference-{sid}"
+    exchange = f"tp-exchange-{sid}"
+    try:
+        p = start_exchange(reference, s, s.reference_image)
+        if p.returncode != 0:
+            return failed("platform", "could not start the reference exchange", p.stderr)
+        expected = run_replay(reference, s)
+        if expected.returncode != 0:
+            return failed("platform", "the reference exchange did not answer the replay",
+                          expected.stderr.decode(errors="replace"))
+
+        problem = start_submission(exchange, work, s)
+        if problem is not None:
+            return failed("correctness", "could not start the exchange", problem)
+        try:
+            actual = run_replay(exchange, s)
+        except subprocess.TimeoutExpired:
+            return failed("correctness", "the replay did not finish in time")
+        # replay.py exits 0 once it has run, and 2 if it never connected. If the
+        # exchange had already exited, docker cannot even start the replay's
+        # container (exit 125), which also means it never connected.
+        connected = actual.returncode == 0
+        outcome = stopped(exchange, s, "correctness", connected)
+        if outcome is not None:
+            return outcome
+        if actual.returncode == 2:
+            return never_listened(exchange, s, "correctness")
+        if actual.returncode != 0:
+            return failed("platform", f"the replay failed (exit {actual.returncode})",
+                          actual.stderr.decode(errors="replace"))
+        requests = replay.generate(s.replay_seed, s.replay_count)
+        difference = replay.compare(requests, expected.stdout, actual.stdout)
+        if difference is not None:
+            return failed("correctness", "the replies differ from the reference exchange's", difference)
+        return None
+    finally:
+        for name in (f"{reference}-replay", f"{exchange}-replay", reference, exchange):
+            remove_container(name)
+
+
+def load_test(work, sid, s):
+    """Starts the built exchange afresh, load tests it, and turns the report into an Outcome."""
     exchange = f"tp-exchange-{sid}"
     loadgen = f"tp-loadgen-{sid}"
     try:
-        p = docker(
-            "run", "-d", "--name", exchange, "--label", LABEL,
-            "--network", "none",                          # loopback only: no internet, no other containers
-            "--cpuset-cpus", s.exchange_cpus,
-            "--memory", s.exchange_memory, "--memory-swap", s.exchange_memory,
-            "--pids-limit", "64",
-            "--read-only", "--tmpfs", "/tmp:size=64m",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--user", "10001:10001",
-            "-v", f"{work / 'out'}:/submission:ro",
-            s.builder_image, "/submission/exchange",
-        )
-        if p.returncode != 0:
-            # For example a build that produced something that is not a program.
-            return failed("run", "could not start the exchange", p.stderr)
+        problem = start_submission(exchange, work, s)
+        if problem is not None:
+            return failed("load", "could not start the exchange", problem)
 
         # The load generator joins the exchange's network namespace, so it reaches
         # port 9000 on the shared loopback while the exchange stays cut off from
@@ -165,28 +271,22 @@ def run(work, sid, s):
                 timeout=load_timeout,
             )
         except subprocess.TimeoutExpired:
-            return failed("run", f"the load test did not finish within {load_timeout:g} s")
+            return failed("load", f"the load test did not finish within {load_timeout:g} s")
 
         try:
             report = json.loads(load.stdout)   # absent if it never got as far as a report
         except json.JSONDecodeError:
             report = None
-        state = container_state(exchange)
-        exchange_log = docker("logs", "--tail", "40", exchange).stdout
-
-        if state.get("OOMKilled"):
-            return failed("run", f"the exchange used more than {s.exchange_memory} of memory and was killed", exchange_log)
-        if not state.get("Running"):
-            when = "before accepting connections" if report is None else "during the load test"
-            return failed("run", f"the exchange exited with code {state.get('ExitCode')} {when}", exchange_log)
+        outcome = stopped(exchange, s, "load", connected=report is not None)
+        if outcome is not None:
+            return outcome
         if report is None:
-            if load.returncode == 2:
-                return failed("run", f"nothing accepted connections on port 9000 within {s.start_timeout:g} s",
-                              exchange_log)
+            if load.returncode == 2:   # loadgen exits 2 if it never connected
+                return never_listened(exchange, s, "load")
             return failed("platform", f"the load generator failed (exit {load.returncode})", load.stderr)
         if not report["passed"]:
             count = sum(report["violations"].values())
-            return failed("run", f"{count} errors in the exchange's replies",
+            return failed("load", f"{count} errors in the exchange's replies",
                           "\n".join(report["violation_examples"]))
 
         latency = report["order_latency"]
@@ -206,7 +306,7 @@ def run(work, sid, s):
 
 
 def evaluate(source, sid, s, on_running=lambda: None):
-    """Builds and measures one submission from its zip. Never leaves files behind."""
+    """Builds, checks and measures one submission from its zip. Never leaves files behind."""
     work = Path(tempfile.mkdtemp(prefix=f"exchange-{sid}-", dir=s.work_root))
     try:
         (work / "out").mkdir()
@@ -218,10 +318,14 @@ def evaluate(source, sid, s, on_running=lambda: None):
         if outcome is not None:
             return outcome
         on_running()
+        # Correct first: a fast exchange that matches the wrong orders scores nothing.
+        outcome = check_correctness(work, sid, s)
+        if outcome is not None:
+            return outcome
         best = None
         p99s = []
         for _ in range(s.runs):
-            outcome = run(work, sid, s)   # a fresh container each time, so runs are independent
+            outcome = load_test(work, sid, s)   # a fresh container each time, so runs are independent
             if outcome.status != store.SCORED:
                 return outcome
             p99s.append(outcome.results["p99_us"])

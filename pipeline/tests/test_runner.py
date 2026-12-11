@@ -11,7 +11,7 @@ import subprocess
 import pytest
 
 from conftest import REPO_ROOT, make_zip
-from pipeline import runner, store
+from pipeline import archive, runner, store
 
 if shutil.which("docker") is None or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
     pytest.skip("Docker is not available", allow_module_level=True)
@@ -105,25 +105,26 @@ def test_a_build_that_runs_too_long_is_stopped(settings):
     assert no_containers_left()
 
 
-# --- Run failures -----------------------------------------------------------
+# --- Failures found by the correctness replay -------------------------------
 
 def test_an_exchange_that_never_listens(settings):
     outcome = evaluate({"main.cpp": "#include <unistd.h>\nint main() { for (;;) pause(); }\n"}, settings)
-    assert (outcome.stage, outcome.reason) == ("run", "nothing accepted connections on port 9000 within 3 s")
+    assert (outcome.stage, outcome.reason) == ("correctness", "nothing accepted connections on port 9000 within 3 s")
     assert no_containers_left()
 
 
 def test_an_exchange_that_exits_at_once(settings):
     outcome = evaluate({"main.cpp": "#include <cstdio>\nint main() { std::puts(\"bye\"); return 3; }\n"}, settings)
-    assert (outcome.stage, outcome.reason) == ("run", "the exchange exited with code 3 before accepting connections")
+    assert (outcome.stage, outcome.reason) == ("correctness", "the exchange exited with code 3 before accepting connections")
     assert "bye" in outcome.log
 
 
-def test_an_exchange_that_crashes_during_the_load_test(settings):
+def test_an_exchange_that_crashes_while_being_tested(settings):
     files = reference(Server_cpp=("++stats_.messages_received;",
                                   "if (++stats_.messages_received == 2000) _exit(7);"))
     outcome = evaluate(files, settings)
-    assert (outcome.stage, outcome.reason) == ("run", "the exchange exited with code 7 during the load test")
+    assert (outcome.stage, outcome.reason) == ("correctness", "the exchange exited with code 7 while being tested")
+    assert no_containers_left()
 
 
 def test_an_exchange_that_uses_too_much_memory(settings):
@@ -131,14 +132,60 @@ def test_an_exchange_that_uses_too_much_memory(settings):
     hog = "#include <unistd.h>\nint main() { volatile char* p = new char[256 << 20]; " \
           "for (int i = 0; i < (256 << 20); i += 4096) p[i] = 1; for (;;) pause(); }\n"
     outcome = evaluate({"main.cpp": hog}, dataclasses.replace(settings, exchange_memory="64m"))
-    assert (outcome.stage, outcome.reason) == ("run", "the exchange used more than 64m of memory and was killed")
+    assert (outcome.stage, outcome.reason) == ("correctness", "the exchange used more than 64m of memory and was killed")
 
 
 def test_an_exchange_with_wrong_replies(settings):
     # Every 50th trade is reported to neither side.
     files = reference(OrderBook_cpp=("    Fill reply{};\n", "    if (trade.trade_id % 50 == 0) return;\n    Fill reply{};\n"))
     outcome = evaluate(files, settings)
-    assert outcome.stage == "run" and outcome.reason.endswith("errors in the exchange's replies")
+    assert (outcome.stage, outcome.reason) == ("correctness", "the replies differ from the reference exchange's")
+    assert "expected: Fill" in outcome.log and "trade_id=50," in outcome.log
+
+
+TIME_PRIORITY_BROKEN = reference(OrderBook_cpp=(
+    "        level.push_back(RestingOrder{session, msg.order_id, leaves});\n"
+    "        index_.emplace(key, Locator{is_buy, msg.price, std::prev(level.end())});",
+    "        level.push_front(RestingOrder{session, msg.order_id, leaves});\n"
+    "        index_.emplace(key, Locator{is_buy, msg.price, level.begin()});",
+))
+
+
+def test_broken_time_priority_is_caught_by_the_replay(settings):
+    outcome = evaluate(TIME_PRIORITY_BROKEN, settings)
+    assert (outcome.stage, outcome.reason) == ("correctness", "the replies differ from the reference exchange's")
+    assert "It answers request" in outcome.log
+
+
+def test_broken_time_priority_passes_the_load_test_alone(settings, tmp_path):
+    # Why the replay exists: the load generator checks each reply for
+    # consistency, and newest-first matching is perfectly consistent.
+    (tmp_path / "out").mkdir()
+    archive.unpack(make_zip(TIME_PRIORITY_BROKEN), tmp_path / "src")
+    assert runner.build(tmp_path, "0000000000000000", settings) is None
+    assert runner.load_test(tmp_path, "0000000000000000", settings).status == store.SCORED
+
+
+# --- Failures only the load test finds --------------------------------------
+# Each misbehaves only with more than one session open. The replay uses one.
+
+def test_an_exchange_that_crashes_under_load(settings):
+    files = reference(Server_cpp=("++stats_.messages_received;",
+                                  "if (++stats_.messages_received == 2000 && sessions_.size() > 1) _exit(7);"))
+    outcome = evaluate(files, settings)
+    assert (outcome.stage, outcome.reason) == ("load", "the exchange exited with code 7 while being tested")
+    assert no_containers_left()
+
+
+def test_an_exchange_with_wrong_replies_under_load(settings):
+    files = reference(Server_cpp=(
+        "void Server::deliver(SessionId id, const void* message, std::size_t length) {\n",
+        "void Server::deliver(SessionId id, const void* message, std::size_t length) {\n"
+        "    static int fills = 0;\n"
+        "    if (sessions_.size() > 1 && length == sizeof(Fill) && ++fills % 50 == 0) return;\n",
+    ))
+    outcome = evaluate(files, settings)
+    assert outcome.stage == "load" and outcome.reason.endswith("errors in the exchange's replies")
     assert outcome.log   # examples of what was wrong
 
 

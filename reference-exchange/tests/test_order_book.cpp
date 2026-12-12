@@ -1,4 +1,4 @@
-// The reference order book must follow contract/PROTOCOL.md exactly: which
+// The reference order book must follow the protocol in README.md exactly: which
 // replies it sends, to which session, in what order, with what fields.
 //
 // Build and run from the repo root:
@@ -122,7 +122,7 @@ void expect(const char* name, const std::vector<Sent>& got, const std::vector<Se
 constexpr SessionId A = 1, B = 2;
 
 void protocolWorkedExample() {
-    // The example in PROTOCOL.md, "What to send, and in what order".
+    // The example in README.md, "What to send, and in what order".
     Recorder out;
     OrderBook book(out);
     book.newOrder(A, order(1, SELL, 100, 10));

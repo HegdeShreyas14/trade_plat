@@ -1,6 +1,6 @@
 // The reference exchange's order book: matching only, no I/O.
 //
-// Implements the matching rules and reply order in contract/PROTOCOL.md. Every
+// Implements the matching rules and reply order in the protocol (README.md). Every
 // reply goes out through a ReplySink, so the same book serves the TCP server and
 // the tests, and given the same calls it always produces the same replies.
 #pragma once

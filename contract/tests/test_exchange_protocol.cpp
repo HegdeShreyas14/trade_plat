@@ -1,7 +1,7 @@
-// exchange_protocol.h must lay messages out exactly as PROTOCOL.md says.
+// exchange_protocol.h must lay messages out exactly as the protocol in README.md says.
 //
 // Each struct is filled in, then its bytes are compared with the example bytes
-// that test_protocol.py checks the Python module against and that PROTOCOL.md
+// that test_protocol.py checks the Python module against and that README.md
 // shows. Change all three together. Build and run from the repo root:
 //   g++ -std=c++17 -Wall -Wextra -I contract contract/tests/test_exchange_protocol.cpp -o /tmp/test_exchange_protocol && /tmp/test_exchange_protocol
 

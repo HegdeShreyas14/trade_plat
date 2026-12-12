@@ -1,4 +1,4 @@
-// The platform's reference exchange: contract/PROTOCOL.md over TCP.
+// The platform's reference exchange: the protocol in README.md, over TCP.
 //
 //   reference-exchange [--port N]   serve on port N (default 9000; 0 picks a free port)
 //   reference-exchange --version

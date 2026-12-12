@@ -2,7 +2,7 @@
 //
 // This is the byte layout of every message between the platform's trading
 // clients and an exchange (yours, or the platform's reference engine). The
-// rules for what to send when are in PROTOCOL.md next to this file; read both.
+// rules for what to send when are in the protocol section of README.md; read both.
 //
 // Every struct here is exactly its wire image: fixed size, little-endian,
 // naturally aligned, no compiler padding. You can memcpy a message into one of

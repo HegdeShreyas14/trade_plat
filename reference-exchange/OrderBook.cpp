@@ -5,7 +5,7 @@
 using namespace protocol;
 
 void OrderBook::newOrder(SessionId session, const NewOrder& msg) {
-    // Checked in the order PROTOCOL.md lists the reasons; the first that applies wins.
+    // Checked in the order the protocol lists the reasons; the first that applies wins.
     if (msg.side != BUY && msg.side != SELL) {
         return reject(session, INVALID_SIDE, NEW_ORDER, msg.order_id);
     }

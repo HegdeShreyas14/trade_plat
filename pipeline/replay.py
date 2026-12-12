@@ -2,7 +2,7 @@
 
 Over a single session the protocol allows exactly one correct stream of replies:
 prices are integers, the order of replies is fixed, and so is the order in
-which reject reasons are checked (contract/PROTOCOL.md). So a submission is
+which reject reasons are checked (the protocol in README.md). So a submission is
 correct on this sequence exactly when its replies match the reference
 exchange's, byte for byte.
 
@@ -42,7 +42,7 @@ def generate(seed, count):
     Prices stay within a few ticks of one another, so orders queue at the same
     price (time priority), cross several levels at once (sweeps) and fill in
     part. Cancels hit resting, filled and never-used orders, and some orders
-    are invalid in each way PROTOCOL.md lists.
+    are invalid in each way the protocol lists.
     """
     rng = random.Random(seed)
     messages = []

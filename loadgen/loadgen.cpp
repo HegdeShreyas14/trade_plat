@@ -1,4 +1,4 @@
-// Load generator: drives an exchange that speaks contract/PROTOCOL.md and
+// Load generator: drives an exchange that speaks the protocol in README.md and
 // measures it from the client side.
 //
 // Open loop: orders go out on a fixed schedule no matter how the exchange is

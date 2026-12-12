@@ -18,3 +18,7 @@ package-lock.json
 # AI tool workspace dirs
 .agents/
 .codex/
+
+# Design notes are kept locally; README.md is the only document in the repository
+*.md
+!/README.md

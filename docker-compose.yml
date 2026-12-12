@@ -1,6 +1,6 @@
 # The services that stay up: Redis, the submissions API and the leaderboard page.
 # The runner that builds and measures submissions runs on the host, next to
-# Docker; see pipeline/README.md.
+# Docker; see README.md.
 services:
 
   redis:

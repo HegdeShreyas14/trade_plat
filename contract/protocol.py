@@ -2,7 +2,7 @@
 
 The platform's trading clients use this to talk to an exchange, and tests use it
 to play the exchange. The byte layouts must match exchange_protocol.h exactly;
-tests/ checks both against the same example bytes. Rules are in PROTOCOL.md.
+tests/ checks both against the same example bytes. The rules are in README.md.
 """
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """The Python protocol module must produce the same bytes as exchange_protocol.h.
 
 EXAMPLES is shared, byte for byte, with test_exchange_protocol.cpp and the
-examples in PROTOCOL.md: change all three together. Run from the repo root:
+examples in README.md: change all three together. Run from the repo root:
     pip install pytest
     pytest contract/tests
 """

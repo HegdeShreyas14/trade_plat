@@ -201,7 +201,7 @@ bool Server::handleMessages(SessionId id, Session& session) {
 void Server::deliver(SessionId id, const void* message, std::size_t length) {
     auto found = sessions_.find(id);
     if (found == sessions_.end()) {
-        // Resting orders outlive their session (PROTOCOL.md), but their fills
+        // Resting orders outlive their session (matching rule 8 in README.md), but their fills
         // have nowhere to go.
         ++stats_.replies_dropped;
         return;
